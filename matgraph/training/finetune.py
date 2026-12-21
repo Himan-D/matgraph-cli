@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any
 
 import torch
 from torch.utils.data import DataLoader
@@ -46,11 +46,11 @@ def finetune(
     max_neighbors: int = 12,
     lr: float = 1e-3,
     batch_size: int = 32,
-    patience: Optional[int] = 5,
+    patience: int | None = 5,
     val_fraction: float = 0.2,
     seed: int = 0,
-    out_dir: Optional[str] = None,
-) -> Dict[str, Any]:
+    out_dir: str | None = None,
+) -> dict[str, Any]:
     """Train on a .csv or .jsonl dataset and register the best-validation checkpoint."""
     from matgraph.settings import settings
     from matgraph.tracking import init as track_init
@@ -96,8 +96,9 @@ def finetune(
         "n_val": len(val_graphs),
     }
 
+    import secrets
     out_path = Path(out_dir) if out_dir else settings.cache_dir / "models"
-    checkpoint = trainer.save(out_path / f"{project}-{int(time.time())}.pt")
+    checkpoint = trainer.save(out_path / f"{project}-{int(time.time())}-{secrets.token_hex(3)}.pt")
     model_id = register_model(
         name=f"{project}-{target}", base=base, dataset=str(data_path),
         metrics=metrics, artifact_path=str(checkpoint),

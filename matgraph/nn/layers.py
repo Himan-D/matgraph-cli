@@ -9,6 +9,8 @@ import torch.nn.functional as F
 class GaussianExpansion(nn.Module):
     """Expand scalar bond lengths onto a fixed grid of Gaussian basis functions."""
 
+    centers: torch.Tensor
+
     def __init__(self, dmin: float = 0.0, dmax: float = 6.0, num_gaussians: int = 64):
         super().__init__()
         if num_gaussians < 2:

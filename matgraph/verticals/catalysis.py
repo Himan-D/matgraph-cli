@@ -1,10 +1,14 @@
 """Catalysis vertical — ML d-band + pymatgen surface science."""
 from __future__ import annotations
-from typing import Dict, Any
-def catalysis_metrics(formula: str, structure=None) -> Dict[str, Any]:
-    from pymatgen.core import Composition
-    from matgraph.settings import settings
+
+from typing import Any
+
+
+def catalysis_metrics(formula: str, structure=None) -> dict[str, Any]:
     import torch
+    from pymatgen.core import Composition
+
+    from matgraph.settings import settings
     comp = Composition(formula)
     try:
         mean_en = sum(el.X * comp[el] for el in comp.elements) / comp.num_atoms
@@ -20,7 +24,8 @@ def catalysis_metrics(formula: str, structure=None) -> Dict[str, Any]:
         except Exception:
             pass
     sci = "pymatgen slab available" if _has_pymatgen_slab() else "pymatgen slab not probed"
-    w = float(settings.d_band_scale); b = float(settings.d_band_bias)
+    w = float(settings.d_band_scale)
+    b = float(settings.d_band_bias)
     d_center = float(torch.tanh(torch.tensor(mean_en * 0.6)).item() * w + b + ml_bias)
     oh = float(d_center * float(settings.oh_scale) + float(settings.oh_bias))
     return {

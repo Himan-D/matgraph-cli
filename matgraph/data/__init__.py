@@ -1,15 +1,17 @@
 """Dataset layer — MaterialRecord + JSONL dataset helpers."""
 from __future__ import annotations
+
+import hashlib
 import json
 import time
 import uuid
-import hashlib
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 from matgraph.client import fetch_materials_data
+
 
 class MaterialRecord(BaseModel):
     """Dataset layer: single material entry with ML + DFT provenance.
@@ -19,24 +21,24 @@ class MaterialRecord(BaseModel):
     """
     material_id: str = Field(default_factory=lambda: f"al-{uuid.uuid4().hex[:8]}")
     formula: str
-    structure: Optional[Any] = None  # pymatgen Structure or dict
-    formation_energy_per_atom: Optional[float] = None
-    energy_above_hull: Optional[float] = None
-    band_gap: Optional[float] = None
-    uncertainty: Optional[float] = None
-    acquisition_score: Optional[float] = None
-    acquisition: Optional[str] = None  # max_uncertainty | ei | ucb
+    structure: Any | None = None  # pymatgen Structure or dict
+    formation_energy_per_atom: float | None = None
+    energy_above_hull: float | None = None
+    band_gap: float | None = None
+    uncertainty: float | None = None
+    acquisition_score: float | None = None
+    acquisition: str | None = None  # max_uncertainty | ei | ucb
     source: str = "ml"  # ml | dft | ai
-    dft_code: Optional[str] = None  # vasp | qe
-    dft_energy: Optional[float] = None
-    dft_converged: Optional[bool] = None
+    dft_code: str | None = None  # vasp | qe
+    dft_energy: float | None = None
+    dft_converged: bool | None = None
     created_at: float = Field(default_factory=time.time)
-    provenance: Dict[str, Any] = Field(default_factory=dict)
-    metadata: Dict[str, Any] = Field(default_factory=dict)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
     model_config = {"arbitrary_types_allowed": True}
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         d = self.model_dump()
         # Structure: serialize to dict if it's a real pymatgen Structure; mock structures -> None
         try:
@@ -64,7 +66,7 @@ class MaterialRecord(BaseModel):
         return d
 
     @classmethod
-    def from_dict(cls, d: Dict[str, Any]) -> "MaterialRecord":
+    def from_dict(cls, d: dict[str, Any]) -> MaterialRecord:
         # If structure is dict with lattice, try to restore as Structure
         sd = d.get("structure")
         if isinstance(sd, dict) and "lattice" in sd:
@@ -86,7 +88,7 @@ class MaterialRecord(BaseModel):
 def _dataset_path(path: str | Path) -> Path:
     return Path(path)
 
-def save_dataset(records: List[MaterialRecord], path: str | Path) -> str:
+def save_dataset(records: list[MaterialRecord], path: str | Path) -> str:
     """Save list of MaterialRecords to JSONL."""
     p = _dataset_path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -96,12 +98,12 @@ def save_dataset(records: List[MaterialRecord], path: str | Path) -> str:
             f.write("\n")
     return str(p)
 
-def load_dataset(path: str | Path) -> List[MaterialRecord]:
+def load_dataset(path: str | Path) -> list[MaterialRecord]:
     """Load JSONL dataset."""
     p = _dataset_path(path)
     if not p.exists():
         return []
-    out: List[MaterialRecord] = []
+    out: list[MaterialRecord] = []
     with open(p) as f:
         for line in f:
             line=line.strip()
@@ -114,7 +116,7 @@ def load_dataset(path: str | Path) -> List[MaterialRecord]:
                 continue
     return out
 
-def append_records(records: List[MaterialRecord], path: str | Path) -> str:
+def append_records(records: list[MaterialRecord], path: str | Path) -> str:
     """Append records to existing JSONL (create if missing)."""
     p = _dataset_path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -124,7 +126,7 @@ def append_records(records: List[MaterialRecord], path: str | Path) -> str:
             f.write("\n")
     return str(p)
 
-def records_from_predictions(preds: List[Dict[str, Any]], acquisition: str = "max_uncertainty") -> List[MaterialRecord]:
+def records_from_predictions(preds: list[dict[str, Any]], acquisition: str = "max_uncertainty") -> list[MaterialRecord]:
     """Convert run_pipeline predictions to MaterialRecords."""
     out=[]
     for p in preds:

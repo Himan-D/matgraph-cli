@@ -1,5 +1,5 @@
-import tempfile, json
-from pathlib import Path
+import tempfile
+
 
 def test_registry_empty():
     import os
@@ -13,9 +13,9 @@ def test_finetune_rejects_missing_structures_and_matgl_bases(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     csv = tmp_path / "dft.csv"
     csv.write_text("formula,energy\nLi2O,-1.0\nNaCl,-2.0\n")
+    from matgraph.exceptions import ModelLoadError, ValidationError
     from matgraph.training import finetune as ft_module
     from matgraph.training.finetune import finetune
-    from matgraph.exceptions import ModelLoadError, ValidationError
     # No structure column: rejected, never fabricated
     with pytest.raises(ValidationError):
         finetune(str(csv), epochs=2, target="energy", project="ut")
@@ -30,7 +30,7 @@ def test_dataset_version(tmp_path):
     os.environ["MATGRAPH_TRACKING_DIR"] = str(tmp_path / "trk2")
     f = tmp_path / "data.csv"
     f.write_text("a,b\n1,2\n")
-    from matgraph.data.versioning import version_dataset, list_datasets
+    from matgraph.data.versioning import list_datasets, version_dataset
     vid = version_dataset(str(f))
     assert vid.startswith("v")
     assert len(list_datasets()) >= 1

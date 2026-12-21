@@ -1,6 +1,7 @@
-import tempfile, pathlib
 from importlib import reload
+
 import matgraph.auth as auth
+
 
 def test_hashed_keys(tmp_path, monkeypatch):
     # isolated settings reload needed before import

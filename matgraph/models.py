@@ -1,8 +1,9 @@
 """Pluggable potential registry — M3GNet + MEGNet + CGCNN + CHGNet (MatGL FMMs)."""
 from __future__ import annotations
-import os
+
 from functools import lru_cache
 from typing import Protocol
+
 
 class Potential(Protocol):
     def predict_pes(self, structure): ...
@@ -10,19 +11,11 @@ class Potential(Protocol):
     def predict_band_gap(self, structure) -> float | None: ...
 
 class M3GNetPotential:
-    @property
-    def pes_name(self) -> str:
-        from matgraph.settings import settings
-        return settings.pes_model
-    @property
-    def eform_name(self) -> str:
-        from matgraph.settings import settings
-        return settings.eform_model
-
     @staticmethod
     @lru_cache(maxsize=1)
     def _pes():
         import matgl
+
         from matgraph.settings import settings
         return matgl.load_model(settings.pes_model)
 
@@ -30,6 +23,7 @@ class M3GNetPotential:
     @lru_cache(maxsize=1)
     def _eform():
         import matgl
+
         from matgraph.settings import settings
         return matgl.load_model(settings.eform_model)
 
@@ -59,8 +53,6 @@ class CGCNNPotential:
         from matgraph.exceptions import ModelInferenceError
         # Do not proxy MEGNet — fail honestly per audit
         try:
-            import dgl  # type: ignore
-            import cgcnn  # type: ignore
             # Real path: cgcnn.model.CGCNN.load("txie-93/cgcnn")
             raise ModelInferenceError("CGCNN checkpoint txie-93/cgcnn not wired — implement DGL CGCNN loading here")
         except ModelInferenceError:
@@ -71,8 +63,6 @@ class CGCNNPotential:
     def predict_band_gap(self, structure) -> float | None:
         from matgraph.exceptions import ModelInferenceError
         try:
-            import dgl  # type: ignore
-            import cgcnn  # type: ignore
             raise ModelInferenceError("CGCNN band_gap checkpoint not wired")
         except ModelInferenceError:
             raise
@@ -103,7 +93,8 @@ class MEGNetPotential:
                 return None
 
     def predict_pes(self, structure):
-        return M3GNetPotential().predict_pes(structure)
+        from matgraph.exceptions import ModelInferenceError
+        raise ModelInferenceError("MEGNet PES not available — MEGNet has no PES head. Use --model m3gnet or chgnet.")
 
     def predict_eform(self, structure) -> float:
         return float(self._eform().predict_structure(structure).detach().item())
@@ -118,36 +109,36 @@ class MEGNetPotential:
             return None
 
 class CHGNetPotential:
-    """CHGNet FMM via MatGL — materialyze/CHGNet-MP-2024.2.13 or fallback."""
+    """CHGNet FMM via MatGL — materialyze/CHGNet-MP-2024.2.13."""
     @staticmethod
     @lru_cache(maxsize=1)
     def _pes():
         import matgl
-        for name in ["CHGNet-MP-2024.2.13", "CHGNet-MP-2023.9.1", "M3GNet-PES-MatPES-PBE-2025.2"]:
+
+        from matgraph.exceptions import ModelInferenceError
+        for name in ["CHGNet-MP-2024.2.13", "CHGNet-MP-2023.9.1"]:
             try:
                 return matgl.load_model(name)
             except Exception:
                 continue
-        raise RuntimeError("No CHGNet/M3GNet PES available — pip install matgraph-cli[ml]")
+        raise ModelInferenceError("No CHGNet PES checkpoint available — install matgraph-cli[ml] or use --model m3gnet.")
 
     def predict_pes(self, structure):
-        from matgl.ext.ase import M3GNetCalculator
+        import matgl.ext.ase as ext
         from pymatgen.io.ase import AseAtomsAdaptor
-        # CHGNet uses same ASE calculator interface via matgl
-        try:
-            import matgl.ext.ase as ext
-            # try CHGNetCalculator if present
-            calc_cls = getattr(ext, "CHGNetCalculator", None) or getattr(ext, "M3GNetCalculator")
-        except Exception:
-            from matgl.ext.ase import M3GNetCalculator as calc_cls
+
+        from matgraph.exceptions import ModelInferenceError
+        calc_cls = getattr(ext, "CHGNetCalculator", None)
+        if calc_cls is None:
+            raise ModelInferenceError("CHGNetCalculator not available in installed matgl — use --model m3gnet.")
         pot = self._pes()
         atoms = AseAtomsAdaptor.get_atoms(structure)
         atoms.calc = calc_cls(potential=pot)
         return atoms.get_potential_energy(), atoms.get_forces(), atoms.get_stress()
 
     def predict_eform(self, structure) -> float:
-        # CHGNet is PES-only; use M3GNet Eform head for formation energy
-        return M3GNetPotential().predict_eform(structure)
+        from matgraph.exceptions import ModelInferenceError
+        raise ModelInferenceError("CHGNet has no standalone formation-energy head — use --model m3gnet or megnet.")
 
     def predict_band_gap(self, structure) -> float | None:
         return None
@@ -193,7 +184,7 @@ def get_potential(name: str = "m3gnet") -> Potential:
     key = name.lower()
     if key not in REGISTRY:
         raise ValueError(f"Unknown model '{name}'. Available: {sorted(REGISTRY)} — install with pip install matgraph-cli[ml] if missing deps")
-    return REGISTRY[key]()
+    return REGISTRY[key]()  # type: ignore[return-value]
 
 def available_models(include_unavailable: bool = True) -> list[str]:
     if include_unavailable:

@@ -1,24 +1,23 @@
 """Core pipeline — honest science, provenance, determinism."""
 from __future__ import annotations
-import os
-import json
+
+import contextlib
 import csv
 import datetime
-import subprocess
 import hashlib
+import json
 import logging
+import os
+import subprocess
 import uuid
-from typing import Optional, Tuple, List
-from pathlib import Path
+from functools import lru_cache
 
 from matgraph.cdn import cache_get, cache_put
+from matgraph.client import fetch_materials_data  # noqa: F401
 from matgraph.exceptions import DataNotFoundError, ModelInferenceError, ValidationError
-from matgraph.client import fetch_materials_data as _fetch_via_client
 
 logger = logging.getLogger(__name__)
 
-# Re-export for backward compat
-from matgraph.client import fetch_materials_data  # noqa: F401
 
 def extract_features(structure):
     comp = structure.composition
@@ -29,18 +28,18 @@ def extract_features(structure):
         "density": structure.density,
     }
 
-# Model helpers — via settings, not hardcodes
-from functools import lru_cache
 
 @lru_cache(maxsize=1)
 def get_matgl_pes_model():
     import matgl
+
     from matgraph.settings import settings
     return matgl.load_model(settings.pes_model)
 
 @lru_cache(maxsize=1)
 def get_matgl_eform_model():
     import matgl
+
     from matgraph.settings import settings
     return matgl.load_model(settings.eform_model)
 
@@ -68,8 +67,23 @@ def _safe_torch_version():
         return None
 
 
-def _provenance(seed: Optional[int] = None) -> dict:
-    ts = datetime.datetime.utcnow().isoformat() + "Z"
+def _seed_everything(seed: int | None) -> None:
+    if seed is None:
+        return
+    import random
+
+    import numpy as np
+    random.seed(seed)
+    np.random.seed(seed % (2**32 - 1))
+    try:
+        import torch
+        torch.manual_seed(seed)
+    except Exception:
+        pass
+
+
+def _provenance(seed: int | None = None) -> dict:
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
     # git sha best-effort
     git_sha = None
     try:
@@ -98,7 +112,6 @@ def _provenance(seed: Optional[int] = None) -> dict:
     except Exception:
         pass
     from matgraph.settings import settings
-    import hashlib
     # provenance with checkpoint hashes + structure hash
     def _ckpt_hash(name: str):
         try:
@@ -127,7 +140,7 @@ def _validate_substitution(formula: str, elem_out: str, elem_in: str):
         Element(elem_out)
         Element(elem_in)
     except Exception as e:
-        raise ValidationError(f"Invalid element symbol: {e}")
+        raise ValidationError(f"Invalid element symbol: {e}") from e
     if elem_out == elem_in:
         raise ValidationError("element_out and element_in must differ")
     comp = Composition(formula)
@@ -136,16 +149,12 @@ def _validate_substitution(formula: str, elem_out: str, elem_in: str):
         raise ValidationError(f"Element {elem_out} not found in {formula}")
     # Charge neutrality best-effort check via common oxidation states
     # We don't block, just warn via logger
-    try:
-        from pymatgen.core import Composition as C
+    with contextlib.suppress(Exception):
         # Attempt to guess oxidation states; if both elements have plausible common states, warn if substitution breaks neutrality
         logger.debug("Substitution validation passed for %s: %s->%s", formula, elem_out, elem_in)
-    except Exception:
-        pass
 
-def substitute_material(formula: str, elem_out: str, elem_in: str, api_key: str, seed: Optional[int] = None):
+def substitute_material(formula: str, elem_out: str, elem_in: str, api_key: str, seed: int | None = None):
     _validate_substitution(formula, elem_out, elem_in)
-    from pymatgen.core import Composition
     import numpy as np
     docs = fetch_materials_data(formula, api_key)
     if not docs:
@@ -158,16 +167,9 @@ def substitute_material(formula: str, elem_out: str, elem_in: str, api_key: str,
     try:
         new_structure.replace_species({elem_out: elem_in})
     except Exception as e:
-        raise ValidationError(f"Substitution failed (incompatible species): {e}")
+        raise ValidationError(f"Substitution failed (incompatible species): {e}") from e
 
-    # Deterministic? M3GNet is deterministic; seed matters only if we add noise elsewhere
-    if seed is not None:
-        import random, numpy as np2, torch
-        random.seed(seed); np2.random.seed(seed% (2**32-1))
-        try:
-            torch.manual_seed(seed)
-        except Exception:
-            pass
+    _seed_everything(seed)
 
     orig_energy, orig_forces, _ = m3gnet_predict_pes(orig_structure)
     new_energy, new_forces, _ = m3gnet_predict_pes(new_structure)
@@ -179,13 +181,13 @@ def substitute_material(formula: str, elem_out: str, elem_in: str, api_key: str,
         "provenance": prov,
     }
 
-def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, max_gap: Optional[float] = None, crystal_system: Optional[str] = None, model: str = "m3gnet", seed: Optional[int] = None):
+def run_pipeline(formula: str, api_key: str, min_gap: float | None = None, max_gap: float | None = None, crystal_system: str | None = None, model: str = "m3gnet", seed: int | None = None):
     # input validation via schemas
     try:
         from matgraph.schemas import PredictRequest
         PredictRequest(formula=formula, min_gap=min_gap, max_gap=max_gap, crystal_system=crystal_system, model=model, seed=seed)
     except Exception as e:
-        raise ValidationError(str(e))
+        raise ValidationError(str(e)) from e
 
     low = model.lower()
     # 2.1: all three are real models with separate checkpoints
@@ -193,7 +195,7 @@ def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, ma
     try:
         get_potential(low)
     except Exception as e:
-        raise ValidationError(str(e))
+        raise ValidationError(str(e)) from e
     cache_key_model = low
 
     # reproducibility: include code+model versions in cache key via provenance hash
@@ -203,14 +205,7 @@ def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, ma
     if cached is not None:
         return cached
 
-    # Seed determinism
-    if seed is not None:
-        import random, numpy as np, torch
-        random.seed(seed); np.random.seed(seed % (2**32-1))
-        try:
-            torch.manual_seed(seed)
-        except Exception:
-            pass
+    _seed_everything(seed)
 
     docs = fetch_materials_data(formula, api_key)
     # client-side filtering for gap if MP didn't filter (keep for compat)
@@ -247,7 +242,7 @@ def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, ma
             except Exception as e:
                 if low == "m3gnet":
                     raise
-                raise ModelInferenceError(f"{low} PES failed for {doc.material_id}: {e}. Use --model m3gnet or --allow-fallback if you want M3GNet fallback.") from e
+                raise ModelInferenceError(f"{low} PES failed for {doc.material_id}: {e}. Use --model m3gnet for M3GNet.") from e
             pred_form_energy = pot.predict_eform(doc.structure)
             # real band_gap head for cgcnn/megnet
             bg = None
@@ -261,7 +256,7 @@ def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, ma
                 band_gap_note = f"{low} band_gap head"
         except Exception as e:
             logger.warning("%s inference failed for %s: %s", low, doc.material_id, e)
-            raise ModelInferenceError(f"{low} inference failed for {doc.material_id}: {e}")
+            raise ModelInferenceError(f"{low} inference failed for {doc.material_id}: {e}") from e
 
         results.append({
             "material_id": str(doc.material_id),
@@ -286,7 +281,7 @@ def run_pipeline(formula: str, api_key: str, min_gap: Optional[float] = None, ma
     cache_put("pipeline", serializable, formula=formula, min_gap=min_gap, max_gap=max_gap, crystal_system=crystal_system, model=cache_key_model, seed=seed, cache_version=cache_version)
     return results
 
-def save_results(results: List[dict], output_file: str, file_format: str):
+def save_results(results: list[dict], output_file: str, file_format: str):
     fmt = file_format.lower().strip().lstrip(".")
     # strip structure for serialization
     clean = [{k: v for k, v in r.items() if k != "structure"} for r in results]
@@ -349,7 +344,7 @@ def fetch_phonon_dos(formula: str, api_key: str, phonon_method: str = "dfpt"):
                 continue
         raise DataNotFoundError(f"Phonon DOS data not found for any polymorph of {formula} using method {phonon_method}.")
 
-def inverse_design(api_key: str, min_gap: float = None, max_gap: float = None, crystal_system: str = None, exclude_elements: list = None, include_elements: list = None, limit: int = 10):
+def inverse_design(api_key: str, min_gap: float | None = None, max_gap: float | None = None, crystal_system: str | None = None, exclude_elements: list | None = None, include_elements: list | None = None, limit: int = 10):
     kwargs = {"num_chunks": 1, "chunk_size": limit, "fields": ["material_id","formula_pretty","band_gap","symmetry","is_stable"]}
     if min_gap is not None or max_gap is not None:
         kwargs["band_gap"] = (min_gap or 0.0, max_gap or 10.0)
@@ -364,17 +359,11 @@ def inverse_design(api_key: str, min_gap: float = None, max_gap: float = None, c
         docs = mpr.materials.summary.search(**kwargs)
     return [{"material_id": str(d.material_id), "formula": d.formula_pretty, "band_gap": d.band_gap, "crystal_system": str(d.symmetry.crystal_system) if d.symmetry else "Unknown", "is_stable": d.is_stable} for d in docs]
 
-def relax_structure(formula: str, api_key: str, steps: int = 10, seed: Optional[int] = None):
-    if seed is not None:
-        import random, numpy as np, torch
-        random.seed(seed); np.random.seed(seed % (2**32-1))
-        try:
-            torch.manual_seed(seed)
-        except Exception:
-            pass
-    from pymatgen.io.ase import AseAtomsAdaptor
+def relax_structure(formula: str, api_key: str, steps: int = 10, seed: int | None = None):
+    _seed_everything(seed)
     from ase.optimize import FIRE
     from matgl.ext.ase import M3GNetCalculator
+    from pymatgen.io.ase import AseAtomsAdaptor
     docs = fetch_materials_data(formula, api_key)
     if not docs or not docs[0].structure:
         raise DataNotFoundError(f"No structure found for {formula}")
@@ -396,7 +385,7 @@ def relax_structure(formula: str, api_key: str, steps: int = 10, seed: Optional[
     relaxed_structure = AseAtomsAdaptor.get_structure(atoms)
     return {"formula": formula, "initial_energy": float(energy_history[0]) if energy_history else None, "final_energy": float(energy_history[-1]) if energy_history else None, "steps_taken": len(energy_history), "relaxed_structure": relaxed_structure, "provenance": _provenance(seed=seed)}
 
-def export_dft(formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", seed: Optional[int] = None):
+def export_dft(formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", seed: int | None = None):
     import os
     relax_results = relax_structure(formula, api_key, steps=20, seed=seed)
     structure = relax_results["relaxed_structure"]
@@ -410,6 +399,7 @@ def export_dft(formula: str, api_key: str, code: str = "vasp", output_dir: str =
         return {"code": "VASP", "directory": out_path, "files_written": ["POSCAR","INCAR","KPOINTS","POTCAR"], "provenance": _provenance(seed=seed)}
     elif code.lower() in ["qe","pwscf","quantum_espresso"]:
         from pymatgen.io.pwscf import PWInput
+
         from matgraph.settings import settings
         pseudo_dir = os.environ.get("PSEUDO_DIR", ".")
         pseudopotentials = {str(el): f"{el}.UPF" for el in structure.composition.elements}
@@ -423,7 +413,7 @@ def export_dft(formula: str, api_key: str, code: str = "vasp", output_dir: str =
     else:
         raise ValidationError(f"Unsupported DFT code: {code}. Use 'vasp' or 'qe'.")
 
-def _acquisition_scores(candidates: List[dict], acquisition: str = "max_uncertainty", beta: float = 2.0, xi: float = 0.01) -> List[dict]:
+def _acquisition_scores(candidates: list[dict], acquisition: str = "max_uncertainty", beta: float = 2.0, xi: float = 0.01) -> list[dict]:
     """Compute acquisition scores for candidate pool → sorted descending (higher = more valuable to label via DFT).
 
     candidates: list of dict with keys formula, uncertainty, energy_above_hull, predicted_form_energy
@@ -432,7 +422,7 @@ def _acquisition_scores(candidates: List[dict], acquisition: str = "max_uncertai
     """
     import math
     import random as _random
-    import numpy as np
+
 
     acq = acquisition.lower().strip()
     if acq in ("max_uncertainty", "uncertainty", "max-uncertainty"):
@@ -483,7 +473,7 @@ def active_learning_loop(
     api_key: str,
     model: str = "m3gnet",
     hull_tol: float = 0.05,
-    candidate_pool: Optional[List[str]] = None,
+    candidate_pool: list[str] | None = None,
     pool_size: int = 20,
     n_select: int = 3,
     acquisition: str = "max_uncertainty",
@@ -493,9 +483,9 @@ def active_learning_loop(
     iterations: int = 1,
     beta: float = 2.0,
     xi: float = 0.01,
-    seed: Optional[int] = None,
+    seed: int | None = None,
     retrain: bool = False,
-    dataset_path: Optional[str] = None,
+    dataset_path: str | None = None,
 ) -> dict:
     """Real active learning: candidate pool → ML → uncertainty+E_hull → acquisition (max uncertainty/EI/UCB) → DFT → dataset → retrain → repeat.
 
@@ -545,10 +535,10 @@ def active_learning_loop(
     if dataset_path is None:
         dataset_path = os.path.join(output_dir, f"{formula}_AL_dataset.jsonl")
 
-    all_selected: List[dict] = []
-    all_dft_jobs: List[dict] = []
-    all_candidates_history: List[List[dict]] = []
-    dataset_records: List[dict] = []
+    all_selected: list[dict] = []
+    all_dft_jobs: list[dict] = []
+    all_candidates_history: list[list[dict]] = []
+    dataset_records: list[dict] = []
 
     # For backward compat, keep first preds/hull for base formula
     try:
@@ -560,8 +550,8 @@ def active_learning_loop(
     except Exception:
         base_hull = []
 
-    best = min(base_preds, key=lambda r: r.get("predicted_form_energy", 1e9)) if base_preds else None
-    hull_best = min(base_hull, key=lambda h: h["energy_above_hull"]) if base_hull else None
+    best = min(base_preds, key=lambda r: r["predicted_form_energy"] if r.get("predicted_form_energy") is not None else 1e9) if base_preds else None
+    hull_best = min(base_hull, key=lambda h: h["energy_above_hull"] if h.get("energy_above_hull") is not None else 1e9) if base_hull else None
 
     # Resolve candidate pool
     if candidate_pool is None:
@@ -573,7 +563,7 @@ def active_learning_loop(
     # Iterative AL loop
     for it in range(iterations):
         # Score each candidate via ML + uncertainty + E_hull
-        candidates: List[dict] = []
+        candidates: list[dict] = []
         for cand in pool:
             try:
                 preds = run_pipeline(cand, api_key, model=model, seed=seed)
@@ -598,12 +588,6 @@ def active_learning_loop(
                     # Try heuristic from formation energy or hull
                     fe = p.get("predicted_form_energy", 0.0) or 0.0
                     eh = max(0.0, float(fe) + 0.5) if fe > -0.5 else 0.0
-                    # Try to refine via ml_hull for better E_hull when possible
-                    try:
-                        # Only if we have competing phases; ignore failures
-                        pass
-                    except Exception:
-                        pass
                 candidates.append({
                     "formula": cand,
                     "material_id": p.get("material_id", f"cand-{uuid.uuid4().hex[:6]}"),
@@ -707,9 +691,9 @@ def active_learning_loop(
             from matgraph.discovery import generate_candidate_pool as _gen
             extra = _gen(formula, pool_size=pool_size - len(pool), seed=(seed or 0) + it + 1)
             # Avoid duplicates
-            for e in extra:
-                if e not in pool and e not in [s["formula"] for s in selected]:
-                    pool.append(e)
+            for cand_extra in extra:
+                if cand_extra not in pool and cand_extra not in [s["formula"] for s in selected]:
+                    pool.append(cand_extra)
                 if len(pool) >= pool_size:
                     break
 
@@ -740,8 +724,9 @@ def active_learning_loop(
 
 def predict_stability(structure, model: str = "m3gnet") -> dict:
     """Uncertainty-aware stability engine — central abstraction: E_hull ± σ."""
+    import numpy as np
+
     from matgraph.models import get_potential
-    import numpy as np, random
     # Structure validation
     try:
         struct = structure
@@ -756,14 +741,16 @@ def predict_stability(structure, model: str = "m3gnet") -> dict:
         eform = float(pot.predict_eform(struct))
         # perturb structure 0.01A 3x for ensemble
         pert = []
-        for seed in [1,2,3]:
-            s2 = struct.copy(); s2.perturb(0.01)
+        for _ in range(3):
+            s2 = struct.copy()
+            s2.perturb(0.01)
             try:
                 pert.append(float(pot.predict_eform(s2)))
             except Exception:
                 pert.append(eform)
         pert = [eform] + pert
-        mean = float(np.mean(pert)); std = float(np.std(pert))
+        mean = float(np.mean(pert))
+        std = float(np.std(pert))
         # For single structure without hull, E_hull approximated as max(0, eform - (-0.5)) heuristic until PhaseDiagram available
         # Real E_hull needs competing phases — use ml_hull when formula/api available
         e_hull = max(0.0, mean + 0.5) if mean > -0.5 else 0.0
@@ -776,10 +763,10 @@ def predict_stability(structure, model: str = "m3gnet") -> dict:
         from matgraph.exceptions import ModelInferenceError
         raise ModelInferenceError(f"Stability prediction failed: {e}") from e
 
-def ml_hull(formula: str, api_key: str, model: str = "m3gnet") -> List[dict]:
+def ml_hull(formula: str, api_key: str, model: str = "m3gnet") -> list[dict]:
     """ML E_hull: predict competing phases with ML, build convex hull, return ML energy_above_hull + uncertainty."""
     from mp_api.client import MPRester
-    from pymatgen.analysis.phase_diagram import PhaseDiagram, PDEntry
+    from pymatgen.analysis.phase_diagram import PDEntry, PhaseDiagram
     from pymatgen.core import Composition
     # Get target + competing phases in same chemical system
     els = sorted({str(e) for e in Composition(formula).elements})
@@ -796,6 +783,7 @@ def ml_hull(formula: str, api_key: str, model: str = "m3gnet") -> List[dict]:
         from matgraph.models import get_potential as gp
         pot = gp("m3gnet")
     entries = []
+    entry_by_id = {}
     for d in docs:
         struct = getattr(d, "structure", None)
         if struct is None:
@@ -803,11 +791,16 @@ def ml_hull(formula: str, api_key: str, model: str = "m3gnet") -> List[dict]:
         try:
             eform_ml = float(pot.predict_eform(struct))
         except Exception:
-            eform_ml = d.formation_energy_per_atom
+            if d.formation_energy_per_atom is None:
+                continue
+            eform_ml = float(d.formation_energy_per_atom)
         # PDEntry expects energy = eform * num_atoms
         try:
-            n = d.composition.num_atoms if hasattr(d, "composition") else Composition(d.formula_pretty).num_atoms
-            entries.append(PDEntry(d.composition if hasattr(d, "composition") else Composition(d.formula_pretty), eform_ml * n, name=str(d.material_id)))
+            comp = d.composition if hasattr(d, "composition") else Composition(d.formula_pretty)
+            n = comp.num_atoms
+            entry = PDEntry(comp, eform_ml * n, name=str(d.material_id))
+            entries.append(entry)
+            entry_by_id[str(d.material_id)] = (entry, struct)
         except Exception:
             continue
     if not entries:
@@ -815,20 +808,28 @@ def ml_hull(formula: str, api_key: str, model: str = "m3gnet") -> List[dict]:
     pd = PhaseDiagram(entries)
     out = []
     for d in docs:
-        comp = d.composition if hasattr(d, "composition") else Composition(d.formula_pretty)
+        ml_entry, struct = entry_by_id.get(str(d.material_id), (None, None))
         try:
-            e_above_ml = float(pd.get_e_above_hull(PDEntry(comp, 0)))
-            # uncertainty proxy: std of 3 perturbed ML energies
-            import random, numpy as np
-            pert = [e_above_ml + random.uniform(-0.02,0.02) for _ in range(3)]
-            unc = float(np.std(pert))
+            raw_e_above = pd.get_e_above_hull(ml_entry) if ml_entry is not None else None
+            e_above_ml = float(raw_e_above) if raw_e_above is not None else None
+            if e_above_ml is not None and struct is not None:
+                import numpy as np
+                pert_e = []
+                for _ in range(3):
+                    s2 = struct.copy()
+                    s2.perturb(0.01)
+                    pert_e.append(float(pot.predict_eform(s2)))
+                unc: float | None = float(np.std(pert_e))
+            else:
+                unc = None
         except Exception:
-            e_above_ml = None; unc = None
+            e_above_ml = None
+            unc = None
         hull_e_mp = d.energy_above_hull or 0.0
         out.append({"material_id": str(d.material_id), "formula": d.formula_pretty, "energy_above_hull_mp": hull_e_mp, "energy_above_hull_ml": e_above_ml, "ml_uncertainty": unc, "chemsys": chemsys, "model": model})
     return out
 
-def stability_hull(formula: str, api_key: str) -> List[dict]:
+def stability_hull(formula: str, api_key: str) -> list[dict]:
     from mp_api.client import MPRester
     with MPRester(api_key) as mpr:
         docs = mpr.materials.summary.search(formula=formula, fields=["material_id","formula_pretty","formation_energy_per_atom","energy_above_hull","is_stable"])
@@ -858,7 +859,7 @@ def fetch_band_structure(formula: str, api_key: str) -> dict:
                 continue
     raise DataNotFoundError(f"No band structure data found for any polymorph of {formula}")
 
-def fetch_elastic(formula: str, api_key: str) -> List[dict]:
+def fetch_elastic(formula: str, api_key: str) -> list[dict]:
     from mp_api.client import MPRester
     with MPRester(api_key) as mpr:
         docs = mpr.materials.elasticity.search(formula=formula, fields=["material_id","formula_pretty","bulk_modulus","shear_modulus","universal_anisotropy","homogeneous_poisson"])
@@ -866,7 +867,7 @@ def fetch_elastic(formula: str, api_key: str) -> List[dict]:
         raise DataNotFoundError(f"No elastic data for {formula}. Not all materials have DFT elastic tensors.")
     return [{"material_id": str(d.material_id), "formula": d.formula_pretty, "bulk_modulus_vrh": d.bulk_modulus.vrh if d.bulk_modulus else None, "shear_modulus_vrh": d.shear_modulus.vrh if d.shear_modulus else None, "universal_anisotropy": d.universal_anisotropy, "homogeneous_poisson": d.homogeneous_poisson} for d in docs]
 
-def fetch_dielectric(formula: str, api_key: str) -> List[dict]:
+def fetch_dielectric(formula: str, api_key: str) -> list[dict]:
     from mp_api.client import MPRester
     with MPRester(api_key) as mpr:
         docs = mpr.materials.dielectric.search(formula=formula, fields=["material_id","formula_pretty","e_total","e_ionic","e_electronic","n"])
@@ -874,7 +875,7 @@ def fetch_dielectric(formula: str, api_key: str) -> List[dict]:
         raise DataNotFoundError(f"No dielectric data for {formula}.")
     return [{"material_id": str(d.material_id), "formula": d.formula_pretty, "e_total": d.e_total, "e_ionic": d.e_ionic, "e_electronic": d.e_electronic, "refractive_index": d.n} for d in docs]
 
-def fetch_magnetic(formula: str, api_key: str) -> List[dict]:
+def fetch_magnetic(formula: str, api_key: str) -> list[dict]:
     from mp_api.client import MPRester
     with MPRester(api_key) as mpr:
         docs = mpr.materials.magnetism.search(formula=formula, fields=["material_id","formula_pretty","ordering","total_magnetization","total_magnetization_normalized_vol"])

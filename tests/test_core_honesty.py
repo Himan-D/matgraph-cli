@@ -1,6 +1,10 @@
 from unittest.mock import MagicMock, patch
-from matgraph.core import run_pipeline, _provenance
+
+import numpy as np
+
+from matgraph.core import _provenance, run_pipeline
 from matgraph.settings import settings
+
 
 def _fake_docs():
     m = MagicMock()
@@ -20,7 +24,7 @@ def _fake_docs():
     m.structure = struct
     return [m]
 
-import numpy as np
+
 @patch("matgraph.core.fetch_materials_data", return_value=_fake_docs())
 @patch("matgraph.core.m3gnet_predict_pes", return_value=(1.0, np.array([[0,0,0]], dtype=float), np.array([0]*6, dtype=float)))
 @patch("matgraph.models.M3GNetPotential.predict_pes", return_value=(1.0, np.array([[0,0,0]], dtype=float), np.array([0]*6, dtype=float)))

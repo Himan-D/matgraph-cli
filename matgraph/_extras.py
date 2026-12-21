@@ -91,7 +91,14 @@ class _ExtraHintFinder(importlib.abc.MetaPathFinder):
     """Meta-path finder, appended LAST: only reached when the module is truly missing."""
 
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in EXTRA_FOR_MODULE:
+        top = fullname.split(".")[0]
+        if top in EXTRA_FOR_MODULE:
+            # Only intercept when the top-level package itself is missing,
+            # not when a submodule of an installed package doesn't exist.
+            if fullname != top:
+                import importlib.util
+                if importlib.util.find_spec(top) is not None:
+                    return None
             import importlib.machinery
 
             return importlib.machinery.ModuleSpec(fullname, _ExtraHintLoader(fullname))

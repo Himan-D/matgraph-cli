@@ -49,7 +49,8 @@ def _load(formula: str) -> dict[str, Any]:
     formula = _canonical(formula)
     path = DATA_DIR / f"{formula.lower()}.json"
     try:
-        return json.loads(path.read_text())
+        data: dict[str, Any] = json.loads(path.read_text())
+        return data
     except FileNotFoundError:
         raise DataNotFoundError(f"Demo data file missing: {path}") from None
 
@@ -60,7 +61,7 @@ def demo_predict(formula: str, model: str = "m3gnet") -> list[dict[str, Any]]:
 
     formula = _canonical(formula)
     try:
-        PredictRequest(formula=formula, model=model)
+        PredictRequest(formula=formula, model=model, min_gap=None, max_gap=None)
     except Exception as e:
         raise ValidationError(str(e)) from e
     d = _load(formula)

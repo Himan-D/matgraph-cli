@@ -1,9 +1,13 @@
 """Alloys — ML eform + pymatgen phase_diagram scientific."""
 from __future__ import annotations
-from typing import Dict, Any
+
 import math
-def alloy_metrics(formula: str, structure=None) -> Dict[str, Any]:
+from typing import Any
+
+
+def alloy_metrics(formula: str, structure=None) -> dict[str, Any]:
     from pymatgen.core import Composition
+
     from matgraph.settings import settings
     comp = Composition(formula)
     n = len(comp.elements)
@@ -30,7 +34,8 @@ def alloy_metrics(formula: str, structure=None) -> Dict[str, Any]:
             h_mix = var * float(settings.oh_scale) * 160 - 4.2  # scale from settings, not hardcode
         except Exception:
             h_mix = 0
-    stable = s_config > abs(h_mix)/1000 if n>=5 else False
+    # Compare T * S_config (in kJ/mol at ~1500 K) against |H_mix| (in kJ/mol)
+    stable = (1500.0 * s_config / 1000.0) > abs(h_mix) if n >= 5 else False
     return {
         "formula": formula, "n_elements": n,
         "s_config_J_mol_K": round(s_config,2),

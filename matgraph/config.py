@@ -1,7 +1,9 @@
-import os
+import contextlib
 import json
+import os
 from pathlib import Path
 from typing import Optional
+
 
 def _cfg_file() -> Path:
     from matgraph.settings import settings
@@ -18,17 +20,15 @@ def save_api_key(api_key: str):
     config = {}
     if f.exists():
         try:
-            with open(f, "r") as fh:
+            with open(f) as fh:
                 config = json.load(fh)
         except json.JSONDecodeError:
             pass
     config["mp_api_key"] = api_key
     with open(f, "w") as fh:
         json.dump(config, fh, indent=4)
-    try:
+    with contextlib.suppress(Exception):
         f.chmod(0o600)
-    except Exception:
-        pass
 
 def get_api_key() -> Optional[str]:
     v = os.environ.get("MP_API_KEY")
@@ -40,8 +40,9 @@ def get_api_key() -> Optional[str]:
     f = _cfg_file()
     if f.exists():
         try:
-            with open(f, "r") as fh:
-                return json.load(fh).get("mp_api_key")
+            with open(f) as fh:
+                val = json.load(fh).get("mp_api_key")
+                return str(val) if val is not None else None
         except json.JSONDecodeError:
             return None
     return None
@@ -54,7 +55,7 @@ def get_config_value(key: str, default=None):
     f = _cfg_file()
     if f.exists():
         try:
-            with open(f,"r") as fh:
+            with open(f) as fh:
                 return json.load(fh).get(key, default)
         except Exception:
             return default
@@ -67,17 +68,15 @@ def set_config_value(key: str, value):
     cfg = {}
     if f.exists():
         try:
-            with open(f,"r") as fh:
+            with open(f) as fh:
                 cfg = json.load(fh)
         except Exception:
             pass
     cfg[key] = value
     with open(f,"w") as fh:
         json.dump(cfg, fh, indent=4)
-    try:
+    with contextlib.suppress(Exception):
         f.chmod(0o600)
-    except Exception:
-        pass
 
 def save_wandb_key(api_key: str, host: str | None = None):
     set_config_value("wandb_api_key", api_key)
@@ -85,7 +84,8 @@ def save_wandb_key(api_key: str, host: str | None = None):
         set_config_value("wandb_base_url", host)
     # also try to write to wandb's netrc via wandb login for real wandb sync
     try:
-        import subprocess, os
+        import os
+        import subprocess
         env = os.environ.copy()
         env["WANDB_API_KEY"] = api_key
         if host:
@@ -101,14 +101,15 @@ def get_wandb_key() -> Optional[str]:
     v2 = os.getenv("MATGRAPH_WANDB_API_KEY")
     if v2:
         return v2
-    return get_config_value("wandb_api_key")
+    val = get_config_value("wandb_api_key")
+    return str(val) if val is not None else None
 
 def clear_wandb_key():
     f = _cfg_file()
     if not f.exists():
         return
     try:
-        with open(f,"r") as fh:
+        with open(f) as fh:
             cfg = json.load(fh)
         cfg.pop("wandb_api_key", None)
         cfg.pop("wandb_base_url", None)

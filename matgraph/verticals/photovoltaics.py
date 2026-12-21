@@ -1,9 +1,12 @@
 """Photovoltaics — ML gap + scientific SLME."""
 from __future__ import annotations
-from typing import Dict, Any
-def pv_metrics(formula: str, band_gap: float | None = None, structure=None) -> Dict[str, Any]:
+
+from typing import Any
+
+
+def pv_metrics(formula: str, band_gap: float | None = None, structure=None) -> dict[str, Any]:
     from matgraph.settings import settings
-    from matgraph.verticals._ml import ml_gap, dl_pv
+    from matgraph.verticals._ml import dl_pv, ml_gap
     if band_gap is None and structure is not None:
         band_gap = ml_gap(structure)
     if band_gap is None or band_gap <= 0:

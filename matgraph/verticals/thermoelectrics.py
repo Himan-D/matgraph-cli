@@ -1,10 +1,14 @@
 """Thermoelectrics — ML gap + BoltzTraP2 scientific."""
 from __future__ import annotations
-from typing import Dict, Any
-def thermo_metrics(formula: str, band_gap: float | None = None, density: float | None = None, structure=None) -> Dict[str, Any]:
+
+from typing import Any
+
+
+def thermo_metrics(formula: str, band_gap: float | None = None, density: float | None = None, structure=None) -> dict[str, Any]:
+    import torch
+
     from matgraph.settings import settings
     from matgraph.verticals._ml import ml_gap, scientific_boltztrap_available
-    import torch
     if band_gap is None and structure is not None:
         band_gap = ml_gap(structure)
     if band_gap is None:

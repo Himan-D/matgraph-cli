@@ -1,6 +1,7 @@
 """Structured exceptions for MatGraph — no silent failures."""
 from __future__ import annotations
 
+
 class MatGraphError(Exception):
     """Base class for all MatGraph errors."""
 

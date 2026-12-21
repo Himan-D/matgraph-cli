@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable
 
 import torch
 import torch.nn.functional as F
@@ -34,7 +34,7 @@ class Trainer:
         lr: float = 1e-3,
         weight_decay: float = 0.0,
         loss: str = "mse",
-        device: Union[str, torch.device, None] = None,
+        device: str | torch.device | None = None,
     ):
         if loss not in _LOSSES:
             raise ValueError(f"loss must be one of {sorted(_LOSSES)}, got {loss!r}")
@@ -43,16 +43,16 @@ class Trainer:
         self.loss_name = loss
         self.loss_fn = _LOSSES[loss]
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=lr, weight_decay=weight_decay)
-        self.history: List[Dict[str, Any]] = []
+        self.history: list[dict[str, Any]] = []
 
-    def _check_target(self, pred: torch.Tensor, target: Optional[torch.Tensor]) -> torch.Tensor:
+    def _check_target(self, pred: torch.Tensor, target: torch.Tensor | None) -> torch.Tensor:
         if target is None:
             raise ValueError("training batches need targets; build graphs with target=...")
         if target.shape != pred.shape:
             raise ValueError(f"target shape {tuple(target.shape)} does not match prediction {tuple(pred.shape)}")
         return target
 
-    def _run_epoch(self, loader: DataLoader, train: bool) -> Dict[str, float]:
+    def _run_epoch(self, loader: DataLoader, train: bool) -> dict[str, float]:
         self.model.train(train)
         total_loss, total_abs, n_crystals, n_values = 0.0, 0.0, 0, 0
         with torch.set_grad_enabled(train):
@@ -73,18 +73,18 @@ class Trainer:
             raise ValueError("loader produced no samples")
         return {"loss": total_loss / n_crystals, "mae": total_abs / n_values}
 
-    def evaluate(self, loader: DataLoader) -> Dict[str, float]:
+    def evaluate(self, loader: DataLoader) -> dict[str, float]:
         """Loss and mean absolute error on a loader, with no weight updates."""
         return self._run_epoch(loader, train=False)
 
     def fit(
         self,
         train_loader: DataLoader,
-        val_loader: Optional[DataLoader] = None,
+        val_loader: DataLoader | None = None,
         epochs: int = 10,
-        patience: Optional[int] = None,
-        on_epoch_end: Optional[Callable[[Dict[str, Any]], None]] = None,
-    ) -> List[Dict[str, Any]]:
+        patience: int | None = None,
+        on_epoch_end: Callable[[dict[str, Any]], None] | None = None,
+    ) -> list[dict[str, Any]]:
         """Train for up to ``epochs``. With validation data and ``patience``, stop early
         and restore the weights from the best validation epoch."""
         if epochs < 1:
@@ -95,7 +95,7 @@ class Trainer:
 
         for epoch in range(1, epochs + 1):
             train_metrics = self._run_epoch(train_loader, train=True)
-            record: Dict[str, Any] = {"epoch": epoch, **{f"train_{k}": v for k, v in train_metrics.items()}}
+            record: dict[str, Any] = {"epoch": epoch, **{f"train_{k}": v for k, v in train_metrics.items()}}
             if val_loader is not None:
                 val_metrics = self.evaluate(val_loader)
                 record.update({f"val_{k}": v for k, v in val_metrics.items()})
@@ -125,7 +125,7 @@ class Trainer:
             raise ValueError("loader produced no samples")
         return torch.cat(outs, dim=0)
 
-    def save(self, path: Union[str, Path]) -> Path:
+    def save(self, path: str | Path) -> Path:
         """Write config, weights and training history to one file."""
         if not isinstance(self.model, CrystalGNN):
             raise TypeError("save() supports CrystalGNN models only; save the state_dict yourself otherwise")
@@ -144,7 +144,7 @@ class Trainer:
         return path
 
 
-def load_checkpoint(path: Union[str, Path], device: Union[str, torch.device, None] = None) -> CrystalGNN:
+def load_checkpoint(path: str | Path, device: str | torch.device | None = None) -> CrystalGNN:
     """Rebuild a ``CrystalGNN`` saved by ``Trainer.save``, with its training history attached."""
     ckpt = torch.load(Path(path), map_location="cpu", weights_only=True)
     if ckpt.get("format") != "matgraph.nn.v1":

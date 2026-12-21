@@ -1,17 +1,16 @@
 """DFT execution layer — local/Slurm/PBS/SSH → VASP/QE → parser → dataset."""
 from __future__ import annotations
+
+import contextlib
 import os
 import re
-import json
-import time
 import uuid
-import shutil
-import subprocess
-from pathlib import Path
-from typing import Optional, Dict, Any, List
 from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any
 
 from matgraph.core import export_dft  # re-use bridge
+
 __all__ = ["export_dft", "get_job_manager", "LocalJobManager", "SlurmJobManager", "PBSJobManager", "SSHJobManager", "parse_vasp_output", "parse_qe_output", "JobManager"]
 
 # ---------------------------------------------------------------------------
@@ -24,7 +23,7 @@ class JobManager(ABC):
     name: str = "base"
 
     @abstractmethod
-    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", **kwargs) -> Dict[str, Any]:
+    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", **kwargs) -> dict[str, Any]:
         """Prepare inputs and (optionally) queue job. Returns job dict with job_id, directory, scheduler files."""
         ...
 
@@ -33,7 +32,7 @@ class JobManager(ABC):
         """Return scheduler status string."""
         ...
 
-    def parse(self, directory: str, code: str = "vasp") -> Dict[str, Any]:
+    def parse(self, directory: str, code: str = "vasp") -> dict[str, Any]:
         """Parse DFT outputs in directory."""
         if code.lower() == "vasp":
             return parse_vasp_output(directory)
@@ -46,7 +45,7 @@ class JobManager(ABC):
 class LocalJobManager(JobManager):
     name = "local"
 
-    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", seed: Optional[int] = None, **kwargs) -> Dict[str, Any]:
+    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", seed: int | None = None, **kwargs) -> dict[str, Any]:
         # Re-use export_dft; local execution is synchronous write + mock converge
         result = export_dft(formula, api_key, code=code, output_dir=output_dir, seed=seed)
         # Simulate a DFT run: write mock OUTCAR/oszicar or QE output so parser finds something
@@ -56,12 +55,12 @@ class LocalJobManager(JobManager):
         try:
             if code.lower() == "vasp":
                 Path(os.path.join(out_dir, "OUTCAR")).write_text(f"Mock VASP for {formula} job {job_id}\n free  energy   TOTEN  =      -5.123 eV\n")
-                Path(os.path.join(out_dir, "vasprun.xml")).write_text(f"<vasprun><calculation><energy><i name='e_0_energy'>-5.1</i></energy></calculation></vasprun>")
+                Path(os.path.join(out_dir, "vasprun.xml")).write_text("<vasprun><calculation><energy><i name='e_0_energy'>-5.1</i></energy></calculation></vasprun>")
                 Path(os.path.join(out_dir, "CONTCAR")).write_text("Mock CONTCAR\n")
             else:
                 # QE mock
                 qe_out = os.path.join(out_dir, f"{formula}.pwo")
-                Path(qe_out).write_text(f"!    total energy              =     -10.5 Ry\nJob done. converged\n")
+                Path(qe_out).write_text("!    total energy              =     -10.5 Ry\nJob done. converged\n")
         except Exception:
             pass
         return {"job_id": job_id, "directory": out_dir, "code": code, "status": "completed", "manager": self.name, **result}
@@ -74,7 +73,7 @@ class LocalJobManager(JobManager):
 class SlurmJobManager(JobManager):
     name = "slurm"
 
-    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", partition: str = "compute", time: str = "01:00:00", nodes: int = 1, **kwargs) -> Dict[str, Any]:
+    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", partition: str = "compute", time: str = "01:00:00", nodes: int = 1, **kwargs) -> dict[str, Any]:
         result = export_dft(formula, api_key, code=code, output_dir=output_dir, **kwargs)
         out_dir = result["directory"]
         job_id = f"slurm-{uuid.uuid4().hex[:8]}"
@@ -90,18 +89,8 @@ class SlurmJobManager(JobManager):
 {vasp_cmd}
 echo "Mock Slurm job {job_id} completed"
 """)
-        try:
+        with contextlib.suppress(Exception):
             os.chmod(script, 0o755)
-        except Exception:
-            pass
-        # For testability, also write mock OUTCAR so parse works offline (simulating completed job)
-        try:
-            if code.lower() == "vasp":
-                Path(os.path.join(out_dir, "OUTCAR")).write_text("Mock Slurm VASP OUTCAR TOTEN = -5.0\n")
-            else:
-                Path(os.path.join(out_dir, f"{formula}.pwo")).write_text("!    total energy              =     -10.5 Ry\n")
-        except Exception:
-            pass
         return {"job_id": job_id, "directory": out_dir, "code": code, "status": "queued", "manager": self.name, "script": str(script), **result}
 
     def status(self, job_id: str) -> str:
@@ -112,7 +101,7 @@ echo "Mock Slurm job {job_id} completed"
 class PBSJobManager(JobManager):
     name = "pbs"
 
-    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", queue: str = "workq", walltime: str = "01:00:00", **kwargs) -> Dict[str, Any]:
+    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", queue: str = "workq", walltime: str = "01:00:00", **kwargs) -> dict[str, Any]:
         result = export_dft(formula, api_key, code=code, output_dir=output_dir, **kwargs)
         out_dir = result["directory"]
         job_id = f"pbs-{uuid.uuid4().hex[:8]}"
@@ -128,17 +117,8 @@ cd $PBS_O_WORKDIR
 {vasp_cmd}
 echo "Mock PBS job {job_id} completed"
 """)
-        try:
+        with contextlib.suppress(Exception):
             os.chmod(script, 0o755)
-        except Exception:
-            pass
-        try:
-            if code.lower() == "vasp":
-                Path(os.path.join(out_dir, "OUTCAR")).write_text("Mock PBS VASP OUTCAR TOTEN = -5.0\n")
-            else:
-                Path(os.path.join(out_dir, f"{formula}.pwo")).write_text("!    total energy              =     -10.5 Ry\n")
-        except Exception:
-            pass
         return {"job_id": job_id, "directory": out_dir, "code": code, "status": "queued", "manager": self.name, "script": str(script), **result}
 
     def status(self, job_id: str) -> str:
@@ -152,7 +132,7 @@ class SSHJobManager(JobManager):
         self.host = host
         self.remote_dir = remote_dir
 
-    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", host: Optional[str] = None, **kwargs) -> Dict[str, Any]:
+    def submit(self, formula: str, api_key: str, code: str = "vasp", output_dir: str = "dft_inputs", host: str | None = None, **kwargs) -> dict[str, Any]:
         # Local writes then simulates scp
         result = export_dft(formula, api_key, code=code, output_dir=output_dir, **kwargs)
         out_dir = result["directory"]
@@ -166,17 +146,8 @@ class SSHJobManager(JobManager):
 # ssh {target_host} 'cd {self.remote_dir}/{formula} && sbatch submit_slurm.sh'
 echo "Mock SSH job {job_id} submitted to {target_host}"
 """)
-        try:
+        with contextlib.suppress(Exception):
             os.chmod(script, 0o755)
-        except Exception:
-            pass
-        try:
-            if code.lower() == "vasp":
-                Path(os.path.join(out_dir, "OUTCAR")).write_text("Mock SSH VASP OUTCAR TOTEN = -5.0\n")
-            else:
-                Path(os.path.join(out_dir, f"{formula}.pwo")).write_text("!    total energy              =     -10.5 Ry\n")
-        except Exception:
-            pass
         return {"job_id": job_id, "directory": out_dir, "code": code, "status": "submitted", "manager": self.name, "host": target_host, "script": str(script), **result}
 
     def status(self, job_id: str) -> str:
@@ -184,7 +155,7 @@ echo "Mock SSH job {job_id} submitted to {target_host}"
 
 
 # Factory
-_MANAGERS = {
+_MANAGERS: dict[str, type[JobManager]] = {
     "local": LocalJobManager,
     "slurm": SlurmJobManager,
     "pbs": PBSJobManager,
@@ -196,18 +167,16 @@ def get_job_manager(name: str = "local", **kwargs) -> JobManager:
     low = (name or "local").lower().strip()
     if low not in _MANAGERS:
         raise ValueError(f"Unsupported job manager '{name}'. Choose from {list(_MANAGERS.keys())}")
-    cls = _MANAGERS[low]
-    # SSH may need host
     if low == "ssh":
-        return cls(host=kwargs.get("host", "localhost"), remote_dir=kwargs.get("remote_dir", "~/dft_jobs"))
-    return cls()
+        return SSHJobManager(host=kwargs.get("host", "localhost"), remote_dir=kwargs.get("remote_dir", "~/dft_jobs"))
+    return _MANAGERS[low]()
 
 
 # ---------------------------------------------------------------------------
 # Parsers
 # ---------------------------------------------------------------------------
 
-def parse_vasp_output(directory: str) -> Dict[str, Any]:
+def parse_vasp_output(directory: str) -> dict[str, Any]:
     """Parse VASP outputs (OUTCAR, vasprun.xml, OSZICAR, CONTCAR). Returns dataset-friendly dict."""
     p = Path(directory)
     energy = None
@@ -238,21 +207,9 @@ def parse_vasp_output(directory: str) -> Dict[str, Any]:
                 converged = True
     except Exception:
         pass
-    # Fallback mock energy for testability
-    if energy is None:
-        # Check any file for energy hint
-        for fn in p.iterdir() if p.exists() else []:
-            try:
-                txt = fn.read_text()
-                if "energy" in txt.lower() or "TOTEN" in txt:
-                    converged = True
-                    energy = -5.0
-                    break
-            except Exception:
-                continue
     return {"code": "VASP", "directory": str(p), "energy": energy, "converged": converged, "forces": forces, "parser": "vasp"}
 
-def parse_qe_output(directory: str) -> Dict[str, Any]:
+def parse_qe_output(directory: str) -> dict[str, Any]:
     """Parse QE .pwo outputs."""
     p = Path(directory)
     energy = None
@@ -268,17 +225,5 @@ def parse_qe_output(directory: str) -> Dict[str, Any]:
                 break
         except Exception:
             continue
-    # Also check .pwi directory generic
-    if energy is None:
-        # Fallback mock
-        for f in p.iterdir() if p.exists() else []:
-            if f.suffix in (".pwo", ".out"):
-                try:
-                    if "total energy" in f.read_text().lower():
-                        energy = -10.0
-                        converged = True
-                        break
-                except Exception:
-                    pass
     return {"code": "QE", "directory": str(p), "energy": energy, "converged": converged, "parser": "qe"}
 

@@ -1,10 +1,12 @@
-import json
-import secrets
-import os
+import contextlib
 import hashlib
+import json
+import os
+import secrets
 import time
 from pathlib import Path
 from typing import Optional
+
 
 def _keys_file() -> Path:
     from matgraph.settings import settings
@@ -18,9 +20,10 @@ def load_keys() -> dict:
     f = _keys_file()
     if not f.exists():
         return {}
-    with open(f, "r") as fh:
+    with open(f) as fh:
         try:
-            return json.load(fh)
+            data: dict = json.load(fh)
+            return data
         except json.JSONDecodeError:
             return {}
 
@@ -29,10 +32,8 @@ def save_keys(keys: dict):
     f.parent.mkdir(parents=True, exist_ok=True)
     with open(f, "w") as fh:
         json.dump(keys, fh, indent=4)
-    try:
+    with contextlib.suppress(Exception):
         f.chmod(0o600)
-    except Exception:
-        pass
 
 def _hash_key(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()
@@ -60,18 +61,13 @@ def is_valid_key(api_key: str, required_scope: Optional[str] = None) -> bool:
     h = _hash_key(api_key)
     keys = load_keys()
     # legacy: if keys contain plaintext key directly, migrate check
-    if api_key in keys:
-        info = keys[api_key]
-    else:
-        info = keys.get(h)
+    info = keys[api_key] if api_key in keys else keys.get(h)
     if not info or not info.get("active", False):
         return False
     exp = info.get("expires_at")
     if exp and time.time() > exp:
         return False
-    if required_scope and required_scope not in info.get("scopes", []):
-        return False
-    return True
+    return not (required_scope and required_scope not in info.get("scopes", []))
 
 def revoke_key(api_key: str) -> bool:
     h = _hash_key(api_key)

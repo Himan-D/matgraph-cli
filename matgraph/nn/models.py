@@ -1,7 +1,7 @@
 """Crystal property models built from ``nn.Module`` layers."""
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -32,7 +32,7 @@ class CrystalGNN(nn.Module):
             raise ValueError("num_conv must be >= 1")
         if num_targets < 1:
             raise ValueError("num_targets must be >= 1")
-        self.config: Dict[str, Any] = dict(
+        self.config: dict[str, Any] = dict(
             atom_dim=atom_dim,
             num_conv=num_conv,
             cutoff=cutoff,
@@ -64,4 +64,5 @@ class CrystalGNN(nn.Module):
         pooled = x.new_zeros(batch.num_crystals, x.shape[1]).index_add(0, batch.crystal_index, x)
         counts = torch.bincount(batch.crystal_index, minlength=batch.num_crystals)
         pooled = pooled / counts.clamp(min=1).unsqueeze(1).to(x.dtype)
-        return self.head(pooled)
+        out: torch.Tensor = self.head(pooled)
+        return out

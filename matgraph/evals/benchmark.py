@@ -16,12 +16,13 @@ Metrics:
  - OOD: delta MAE (OOD - ID) and OOD ROC-AUC
 """
 from __future__ import annotations
-from typing import List, Dict, Any, Tuple, Optional
-import random
+
 import math
+import random
+from typing import Any
 
 
-def _get_pairs(results: List[Dict[str, Any]]) -> List[Tuple[float, float]]:
+def _get_pairs(results: list[dict[str, Any]]) -> list[tuple[float, float]]:
     return [(r["true_form_energy"], r["predicted_form_energy"]) for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
 
 
@@ -36,7 +37,7 @@ def _chemical_system(formula: str) -> str:
     return "-".join(uniq) if uniq else ""
 
 
-def _chemsys_of_result(r: Dict[str, Any]) -> str:
+def _chemsys_of_result(r: dict[str, Any]) -> str:
     # prefer formula field, fallback to material_id
     formula = r.get("formula") or r.get("formula_pretty") or ""
     if formula:
@@ -45,7 +46,7 @@ def _chemsys_of_result(r: Dict[str, Any]) -> str:
     return str(r.get("material_id", ""))
 
 
-def _compute_metrics(y_true: List[float], y_pred: List[float]) -> Dict[str, Any]:
+def _compute_metrics(y_true: list[float], y_pred: list[float]) -> dict[str, Any]:
     """Compute MAE/RMSE/R2/Spearman/ROC-AUC/calibration."""
     n = len(y_true)
     if n == 0:
@@ -78,28 +79,23 @@ def _compute_metrics(y_true: List[float], y_pred: List[float]) -> Dict[str, Any]
         from scipy.stats import spearmanr
         spear = float(spearmanr(y_true, y_pred).correlation)
     except Exception:
+        # manual rank correlation via sorted ranks
         try:
-            raise ImportError("force manual fallback")
+            def rankdata(a):
+                sorted_a = sorted((v, i) for i, v in enumerate(a))
+                ranks = [0] * len(a)
+                for rank, (_, idx) in enumerate(sorted_a):
+                    ranks[idx] = rank
+                return ranks
+            rx = rankdata(y_true)
+            ry = rankdata(y_pred)
+            mx = sum(rx) / n
+            my = sum(ry) / n
+            num = sum((rx[i] - mx) * (ry[i] - my) for i in range(n))
+            den = math.sqrt(sum((rx[i] - mx) ** 2 for i in range(n)) * sum((ry[i] - my) ** 2 for i in range(n)))
+            spear = float(num / den) if den != 0 else float("nan")
         except Exception:
-            # manual rank correlation via sorted ranks
-            try:
-                # simple spearman via rank differences
-                def rankdata(a):
-                    sorted_a = sorted((v, i) for i, v in enumerate(a))
-                    ranks = [0]*len(a)
-                    for rank, (_, idx) in enumerate(sorted_a):
-                        ranks[idx] = rank
-                    return ranks
-                rx = rankdata(y_true)
-                ry = rankdata(y_pred)
-                # pearson on ranks
-                mx = sum(rx)/n
-                my = sum(ry)/n
-                num = sum((rx[i]-mx)*(ry[i]-my) for i in range(n))
-                den = math.sqrt(sum((rx[i]-mx)**2 for i in range(n)) * sum((ry[i]-my)**2 for i in range(n)))
-                spear = float(num/den) if den != 0 else float("nan")
-            except Exception:
-                spear = float("nan")
+            spear = float("nan")
 
     # ROC-AUC for stability classification (true label = e_form < 0)
     y_true_stable = [1 if v < 0 else 0 for v in y_true]
@@ -125,7 +121,7 @@ def _compute_metrics(y_true: List[float], y_pred: List[float]) -> Dict[str, Any]
     ece = float("nan")
     try:
         n_bins = 10
-        bins = [[] for _ in range(n_bins)]
+        bins: list[list[tuple[float, int]]] = [[] for _ in range(n_bins)]
         for score, label in zip(y_score, y_true_stable):
             idx = min(int(score * n_bins), n_bins - 1)
             bins[idx].append((score, label))
@@ -146,22 +142,26 @@ def _compute_metrics(y_true: List[float], y_pred: List[float]) -> Dict[str, Any]
     return {"mae": mae, "rmse": rmse, "r2": r2, "spearman": spear, "roc_auc": roc_auc, "ece": ece, "n": n, "stable_true": stable_true, "stable_pred": stable_pred}
 
 
-def time_split_benchmark(results: List[Dict[str, Any]], test_size: float = 0.2, time_key: str = "material_id") -> Dict[str, Any]:
+def time_split_benchmark(results: list[dict[str, Any]], test_size: float = 0.2, time_key: str = "material_id") -> dict[str, Any]:
     """Time-split aware eval: sort by material_id as proxy for discovery time, then tail=test."""
-    pairs = _get_pairs(results)
-    if len(pairs) < 2:
-        return {"error": "not enough pairs", "n": len(pairs)}
+    valid = [
+        (r, float(r["true_form_energy"]), float(r["predicted_form_energy"]))
+        for r in results
+        if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None
+    ]
+    if len(valid) < 2:
+        return {"error": "not enough pairs", "n": len(valid)}
     # sort by time_key proxy
-    pairs_sorted = sorted(zip(results, pairs), key=lambda x: str(x[0].get(time_key, "")))
-    n_test = max(1, int(len(pairs) * test_size))
-    test_pairs = [p for _, p in pairs_sorted[-n_test:]]
-    y_true = [a for a, _ in test_pairs]
-    y_pred = [b for _, b in test_pairs]
+    valid_sorted = sorted(valid, key=lambda x: str(x[0].get(time_key, "")))
+    n_test = max(1, int(len(valid_sorted) * test_size))
+    test_slice = valid_sorted[-n_test:]
+    y_true = [t for _, t, _ in test_slice]
+    y_pred = [p for _, _, p in test_slice]
     m = _compute_metrics(y_true, y_pred)
     return {"mae": float(m["mae"]), "rmse": float(m["rmse"]), "r2": float(m["r2"]), "spearman": float(m["spearman"]), "roc_auc": float(m["roc_auc"]), "ece": float(m["ece"]), "n_test": int(m["n"]), "stable_true": int(m["stable_true"]), "stable_pred": int(m["stable_pred"])}
 
 
-def random_split_benchmark(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def random_split_benchmark(results: list[dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """Random split benchmark."""
     pairs = _get_pairs(results)
     if len(pairs) < 2:
@@ -177,7 +177,7 @@ def random_split_benchmark(results: List[Dict[str, Any]], test_size: float = 0.2
     return {"mae": float(m["mae"]), "rmse": float(m["rmse"]), "r2": float(m["r2"]), "spearman": float(m["spearman"]), "roc_auc": float(m["roc_auc"]), "ece": float(m["ece"]), "n_test": int(m["n"]), "stable_true": int(m["stable_true"]), "stable_pred": int(m["stable_pred"])}
 
 
-def chemical_system_split(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def chemical_system_split(results: list[dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """Chemical-system-disjoint split: no chemsys overlap between train/test."""
     # filter to valid pairs with chemsys
     valid = [(r, r["true_form_energy"], r["predicted_form_energy"]) for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
@@ -185,7 +185,7 @@ def chemical_system_split(results: List[Dict[str, Any]], test_size: float = 0.2,
         return {"error": "not enough pairs", "n": len(valid)}
     # group by chemsys
     from collections import defaultdict
-    groups: Dict[str, List[int]] = defaultdict(list)
+    groups: dict[str, list[int]] = defaultdict(list)
     for i, (r, _, _) in enumerate(valid):
         cs = _chemsys_of_result(r)
         groups[cs].append(i)
@@ -219,7 +219,7 @@ chemsys_split = chemical_system_split
 system_ood_split = chemical_system_split
 
 
-def element_ood_split(results: List[Dict[str, Any]], held_out_elements: Optional[List[str]] = None, test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def element_ood_split(results: list[dict[str, Any]], held_out_elements: list[str] | None = None, test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """Element-OOD split: hold out materials containing held_out_elements (or random elements)."""
     valid = [(r, r["true_form_energy"], r["predicted_form_energy"]) for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
     if len(valid) < 2:
@@ -253,13 +253,13 @@ def element_ood_split(results: List[Dict[str, Any]], held_out_elements: Optional
     return {"mae": float(m["mae"]), "rmse": float(m["rmse"]), "r2": float(m["r2"]), "spearman": float(m["spearman"]), "roc_auc": float(m["roc_auc"]), "ece": float(m["ece"]), "n_test": int(m["n"]), "stable_true": int(m["stable_true"]), "stable_pred": int(m["stable_pred"]), "held_out_elements": sorted(held)}
 
 
-def prototype_split(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def prototype_split(results: list[dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """Prototype split: disjoint crystal_system / prototype proxy."""
     valid = [(r, r["true_form_energy"], r["predicted_form_energy"]) for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
     if len(valid) < 2:
         return {"error": "not enough pairs", "n": len(valid)}
     from collections import defaultdict
-    groups: Dict[str, List[int]] = defaultdict(list)
+    groups: dict[str, list[int]] = defaultdict(list)
     for i, (r, _, _) in enumerate(valid):
         key = str(r.get("crystal_system") or r.get("prototype") or "Unknown")
         groups[key].append(i)
@@ -277,7 +277,7 @@ def prototype_split(results: List[Dict[str, Any]], test_size: float = 0.2, seed:
     return {"mae": float(m["mae"]), "rmse": float(m["rmse"]), "r2": float(m["r2"]), "spearman": float(m["spearman"]), "roc_auc": float(m["roc_auc"]), "ece": float(m["ece"]), "n_test": int(m["n"]), "stable_true": int(m["stable_true"]), "stable_pred": int(m["stable_pred"]), "n_prototype_test": len(test_keys)}
 
 
-def ood_split(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def ood_split(results: list[dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """OOD split: union of element-OOD and system-OOD for stricter generalization."""
     # For report, OOD is max of element and system OOD MAE
     e = element_ood_split(results, test_size=test_size, seed=seed)
@@ -289,7 +289,7 @@ def ood_split(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int =
     return {"mae": mae_ood, "rmse": max(e["rmse"], s["rmse"]), "r2": min(e["r2"], s["r2"]), "spearman": min(e["spearman"], s["spearman"]), "roc_auc": min(e["roc_auc"], s["roc_auc"]), "ece": max(e["ece"], s["ece"]), "n_test": max(e["n_test"], s["n_test"]), "element": e, "system": s}
 
 
-def benchmark_report(results: List[Dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> Dict[str, Any]:
+def benchmark_report(results: list[dict[str, Any]], test_size: float = 0.2, seed: int = 42) -> dict[str, Any]:
     """Produce report table Random / Element-OOD / System-OOD with all metrics."""
     rand = random_split_benchmark(results, test_size=test_size, seed=seed)
     elem = element_ood_split(results, test_size=test_size, seed=seed)
@@ -317,7 +317,7 @@ def benchmark_report(results: List[Dict[str, Any]], test_size: float = 0.2, seed
     return table
 
 
-def format_report_table(report: Dict[str, Any]) -> str:
+def format_report_table(report: dict[str, Any]) -> str:
     """Return a markdown-style table string for display."""
     headers = ["Split", "MAE", "RMSE", "R2", "Spearman", "ROC-AUC", "ECE", "n"]
     rows = []
@@ -345,7 +345,7 @@ def format_report_table(report: Dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def ensemble_uq(predictions: List[float]) -> Dict[str, float]:
+def ensemble_uq(predictions: list[float]) -> dict[str, float]:
     """Simple ensemble UQ: mean/std over perturbed predictions."""
     try:
         import numpy as np

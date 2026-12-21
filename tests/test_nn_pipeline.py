@@ -8,7 +8,12 @@ import torch
 from torch.utils.data import DataLoader
 
 from matgraph.exceptions import ModelLoadError, ValidationError
-from matgraph.nn import CrystalDataset, Trainer, build_crystal_graph, collate_crystals, load_checkpoint
+from matgraph.nn import (
+    CrystalDataset,
+    build_crystal_graph,
+    collate_crystals,
+    load_checkpoint,
+)
 from matgraph.nn.data import load_dataset, train_val_split
 from matgraph.nn.ensemble import predict_ensemble, train_ensemble
 from matgraph.nn.graph import graph_from_dict, structure_to_dict
@@ -165,8 +170,8 @@ def test_finetune_continues_from_matgraph_checkpoint(tracking):
 
 
 def test_finetune_unknown_base_rejected(tracking):
-    from matgraph.training.finetune import finetune
     from matgraph.exceptions import ValidationError as VE
+    from matgraph.training.finetune import finetune
 
     data = _write_csv(tracking / "data.csv", n=6)
     with pytest.raises(VE):
@@ -203,6 +208,7 @@ def test_ensemble_refuses_single_member():
 
 def test_cli_train_and_predict(tracking):
     from typer.testing import CliRunner
+
     from matgraph.cli import app
 
     runner = CliRunner()
@@ -223,6 +229,7 @@ def test_cli_train_and_predict(tracking):
 
 def test_cli_predict_ensemble_shows_std(tracking):
     from typer.testing import CliRunner
+
     from matgraph.cli import app
     from matgraph.nn import Trainer as T
 

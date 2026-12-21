@@ -4,26 +4,27 @@ import pandas as pd
 
 def predict_material(formula, api_key):
     if not api_key:
-        return "Please enter your Materials Project API Key."
-    
+        raise gr.Error("Please enter your Materials Project API Key.")
+
     try:
         sdk = MatGraphSDK(api_key=api_key)
         results = sdk.predict(formula=formula, model="m3gnet")
-        
+
         if not results:
-            return "No data found for this formula."
-            
-        # Format results into a dataframe
+            raise gr.Error("No data found for this formula.")
+
         df = pd.DataFrame([{
             "ID": r["material_id"],
             "Formula": r["formula"],
             "Crystal System": r["crystal_system"],
-            "Predicted Energy (eV)": round(r["m3gnet_energy"], 3) if r.get("m3gnet_energy") else "N/A"
+            "Predicted Energy (eV)": round(r["m3gnet_energy"], 3) if r.get("m3gnet_energy") is not None else "N/A",
         } for r in results])
-        
+
         return df
+    except gr.Error:
+        raise
     except Exception as e:
-        return f"Error: {str(e)}"
+        raise gr.Error(f"Error: {e}") from e
 
 with gr.Blocks(title="MatGraph CLI: Deep Learning for Material Science", theme=gr.themes.Soft()) as demo:
     gr.Markdown("# 🔬 MatGraph Explorer")
@@ -43,4 +44,5 @@ with gr.Blocks(title="MatGraph CLI: Deep Learning for Material Science", theme=g
     gr.Markdown("Powered by [matgraph-cli](https://pypi.org/project/matgraph-cli/) — ⭐ [Star on GitHub](https://github.com/Himan-D/matgraph-cli) if this saved you time!")
     gr.Markdown("If this helped, ⭐ star [Himan-D/matgraph-cli](https://github.com/Himan-D/matgraph-cli) — it helps others discover it!")
 
-demo.launch()
+if __name__ == "__main__":
+    demo.launch()

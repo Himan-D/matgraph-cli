@@ -9,16 +9,16 @@ Cache location: ~/.matgraph_cache/cache.db
 Default TTL: 1 hour (3600 seconds)
 """
 
-import os
-import json
 import hashlib
-import time
+import json
 import sqlite3
+import time
 from pathlib import Path
-from typing import Optional, Any
+from typing import Any, Optional
+
 
 def _cache_dir() -> Path:
-    from matgraph.settings import settings, cache_db_path
+    from matgraph.settings import settings
     return settings.cache_dir
 
 def _cache_db() -> Path:
@@ -31,7 +31,6 @@ CACHE_DB = _cache_db()
 
 def _init_db() -> sqlite3.Connection:
     """Initialize the SQLite cache database."""
-    from matgraph.settings import settings
     db = _cache_db()
     db.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db))

@@ -1,15 +1,18 @@
+from __future__ import annotations
+
+import contextlib
+import importlib.metadata
+import os
+import sys
+
 import typer
 from rich.console import Console
 from rich.table import Table
-import os
-from typing import Optional
-from matgraph.core import run_pipeline, save_results, substitute_material, simulate_xrd
-from matgraph.sdk import MatGraphSDK
+
 from matgraph.auth import generate_api_key
 from matgraph.config import get_api_key, save_api_key
-
-import sys
-import importlib.metadata
+from matgraph.core import run_pipeline, save_results, simulate_xrd, substitute_material
+from matgraph.sdk import MatGraphSDK
 
 app = typer.Typer(help="MatGraph CLI: Deep Learning for Material Science", no_args_is_help=True)
 api_app = typer.Typer(help="Manage API keys for the GraphQL Server (like gh auth)")
@@ -28,20 +31,20 @@ console = Console()
 # hints, BANNER). Those names are never valid rich styles, so escape them once
 # here instead of at every error-print site.
 _EXTRA_TAGS = ("mp", "ml", "parquet", "polars", "dft", "api", "ui", "tracking", "diffusion", "omat24", "quantum", "all", "dev")
-_console_print = console.print
 
 
-def _print_preserving_extras(*args, **kwargs):
-    def esc(a):
-        if isinstance(a, str):
-            for tag in _EXTRA_TAGS:
-                a = a.replace(f"[{tag}]", f"\\[{tag}]")
-        return a
+class _ExtrasSafeConsole(Console):
+    def print(self, *args, **kwargs):
+        def esc(a):
+            if isinstance(a, str):
+                for tag in _EXTRA_TAGS:
+                    a = a.replace(f"[{tag}]", f"\\[{tag}]")
+            return a
 
-    return _console_print(*[esc(a) for a in args], **kwargs)
+        return super().print(*[esc(a) for a in args], **kwargs)
 
 
-console.print = _print_preserving_extras
+console = _ExtrasSafeConsole()
 
 @cache_app.command("stats")
 def cache_stats_cmd():
@@ -106,12 +109,12 @@ def version_callback(value: bool):
             version = "unknown"
         console.print(f"MatGraph CLI Version: [bold green]{version}[/bold green]")
         console.print(f"Python Version: [bold cyan]{sys.version.split()[0]}[/bold cyan]")
-        console.print(f"[dim]⭐ If this saved you time, star https://github.com/Himan-D/matgraph-cli[/dim]")
+        console.print("[dim]⭐ If this saved you time, star https://github.com/Himan-D/matgraph-cli[/dim]")
         raise typer.Exit()
 
 @app.callback()
 def main(
-    version: Optional[bool] = typer.Option(
+    version: bool | None = typer.Option(
         None, "--version", "-v", callback=version_callback, is_eager=True, help="Show the application and Python version."
     )
 ):
@@ -121,20 +124,20 @@ def main(
 def setup(api_key: str):
     """Set up your Materials Project API Key."""
     save_api_key(api_key)
-    console.print(f"[bold green]Success![/bold green] Materials Project API key saved securely.")
+    console.print("[bold green]Success![/bold green] Materials Project API key saved securely.")
     console.print("[dim]It is stored in ~/.matgraph/config.json[/dim]")
 
 @app.command()
 def predict(
     formula: str, 
-    min_gap: Optional[float] = typer.Option(None, "--min-gap", help="Minimum true band gap to filter (eV)"),
-    max_gap: Optional[float] = typer.Option(None, "--max-gap", help="Maximum true band gap to filter (eV)"),
-    crystal_system: Optional[str] = typer.Option(None, "--crystal-system", help="Filter by crystal system (e.g., Cubic, Hexagonal)"),
-    save: Optional[str] = typer.Option(None, "--save", help="File path to save results (e.g., results.csv)"),
+    min_gap: float | None = typer.Option(None, "--min-gap", help="Minimum true band gap to filter (eV)"),
+    max_gap: float | None = typer.Option(None, "--max-gap", help="Maximum true band gap to filter (eV)"),
+    crystal_system: str | None = typer.Option(None, "--crystal-system", help="Filter by crystal system (e.g., Cubic, Hexagonal)"),
+    save: str | None = typer.Option(None, "--save", help="File path to save results (e.g., results.csv)"),
     format: str = typer.Option("csv", "--format", help="Save format: 'csv' or 'json' (or parquet)"),
     model: str = typer.Option("m3gnet", "--model", help="Model to use for prediction: 'm3gnet'"),
     cif: bool = typer.Option(False, "--cif", help="Export the raw crystal structure of the results to .cif files"),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Random seed for deterministic relax/perturb"),
+    seed: int | None = typer.Option(None, "--seed", help="Random seed for deterministic relax/perturb"),
     as_frame: bool = typer.Option(False, "--as-frame", help="Print as pandas table shape instead of Rich table (for scripting)"),
     uq: bool = typer.Option(False, "--uq", help="Show ensemble uncertainty (std over 3 perturbed runs)"),
     viz: bool = typer.Option(False, "--viz", help="Write parity CSV to viz_parity.csv"),
@@ -152,7 +155,6 @@ def predict(
         console.print(f"[dim]Filters applied - Min Gap: {min_gap}, Max Gap: {max_gap}, System: {crystal_system}[/dim]")
     
     try:
-        from matgraph.exceptions import ValidationError, DataNotFoundError, ModelInferenceError
         if demo:
             from matgraph.demo import BANNER, demo_predict
             console.print(BANNER)
@@ -160,7 +162,7 @@ def predict(
         else:
             results = run_pipeline(
                 formula=formula,
-                api_key=api_key,
+                api_key=api_key or "",
                 min_gap=min_gap,
                 max_gap=max_gap,
                 crystal_system=crystal_system,
@@ -169,7 +171,7 @@ def predict(
             )
         
         if not results:
-            console.print(f"[yellow]No materials found matching the criteria.[/yellow]")
+            console.print("[yellow]No materials found matching the criteria.[/yellow]")
             return
             
         table = Table(title=f"Prediction Results for {formula} ({model.upper()})")
@@ -212,26 +214,32 @@ def predict(
                 r["structure"].to(filename=cif_filename)
                 console.print(f"[dim]Exported structure to {cif_filename}[/dim]")
             
-        console.print(table)
+        if as_frame:
+            sdk = MatGraphSDK(api_key=api_key, demo=demo)
+            console.print(sdk._to_frame(results, "pandas").to_string(index=False))
+        else:
+            console.print(table)
         if uq:
             try:
-                from matgraph.evals.benchmark import ensemble_uq
-                preds = [r.get("predicted_form_energy") for r in results if r.get("predicted_form_energy") is not None]
-                if preds:
-                    # perturb 3x
-                    import random
-                    ens = [preds, [p+random.uniform(-0.02,0.02) for p in preds], [p+random.uniform(-0.02,0.02) for p in preds]]
-                    # per-material std
-                    import numpy as np
-                    stds = [float(np.std([ens[0][i], ens[1][i], ens[2][i]])) for i in range(len(preds))]
-                    console.print(f"[dim]UQ ensemble mean std: {sum(stds)/len(stds):.4f} eV/atom (heuristic 3-model proxy)[/dim]")
+                from matgraph.core import predict_stability
+                stds = []
+                for r in results:
+                    if r.get("structure") is not None:
+                        st = predict_stability(r["structure"], model=model)
+                        if st.get("uncertainty") is not None:
+                            stds.append(st["uncertainty"])
+                if stds:
+                    console.print(f"[dim]UQ ensemble mean std: {sum(stds)/len(stds):.4f} eV/atom (3x perturbed)[/dim]")
+                else:
+                    console.print("[dim]UQ unavailable: no crystal structures in results[/dim]")
             except Exception as e:
                 console.print(f"[yellow]UQ failed: {e}[/yellow]")
         if viz:
             try:
                 import csv
                 with open("viz_parity.csv","w", newline="") as f:
-                    w=csv.writer(f); w.writerow(["true","pred"])
+                    w = csv.writer(f)
+                    w.writerow(["true", "pred"])
                     for r in results:
                         if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None:
                             w.writerow([r["true_form_energy"], r["predicted_form_energy"]])
@@ -246,11 +254,12 @@ def predict(
 
     except Exception as e:
         console.print(f"[red]Pipeline Error: {e}[/red]")
+        raise typer.Exit(1) from e
 
 @app.command()
 def xrd(formula: str, demo: bool = typer.Option(False, "--demo", help="Zero-config demo: bundled sample output, no API key or ML stack needed")):
     """Simulate X-Ray Diffraction (XRD) patterns for materials."""
-    from matgraph.core import fetch_materials_data, simulate_xrd
+    from matgraph.core import fetch_materials_data
     api_key = get_api_key()
     if not api_key and not demo:
         console.print("[red]Error: MP_API_KEY is not set.[/red]")
@@ -265,7 +274,7 @@ def xrd(formula: str, demo: bool = typer.Option(False, "--demo", help="Zero-conf
             xrd_data = demo_xrd(formula)
             title_formula, title_id = xrd_data["formula"], xrd_data["material_id"]
         else:
-            docs = fetch_materials_data(formula, api_key)
+            docs = fetch_materials_data(formula, api_key or "")
             if not docs:
                 console.print("[yellow]No materials found.[/yellow]")
                 return
@@ -293,7 +302,7 @@ def xrd(formula: str, demo: bool = typer.Option(False, "--demo", help="Zero-conf
             table.add_row(f"{theta:.2f}", f"{intensity:.1f}", hkl_str)
             
         console.print(table)
-        console.print(f"[dim]Showing top 10 peaks. Use python API for full pattern export.[/dim]")
+        console.print("[dim]Showing top 10 peaks. Use python API for full pattern export.[/dim]")
     except Exception as e:
         console.print(f"[red]XRD Error: {e}[/red]")
 
@@ -336,12 +345,11 @@ def evaluate(formula: str, model: str = typer.Option("m3gnet", "--model", help="
         console.print(f"[red]Evaluation Error: {e}[/red]")
 
 @app.command()
-def substitute(formula: str, elem_out: str, elem_in: str, seed: Optional[int] = typer.Option(None, "--seed", help="Seed for determinism"), demo: bool = typer.Option(False, "--demo", help="Zero-config demo: bundled sample output, no API key or ML stack needed")):
+def substitute(formula: str, elem_out: str, elem_in: str, seed: int | None = typer.Option(None, "--seed", help="Seed for determinism"), demo: bool = typer.Option(False, "--demo", help="Zero-config demo: bundled sample output, no API key or ML stack needed")):
     """
     (GNoME-inspired) Perform hypothetical elemental substitution to predict stability of a new material.
     e.g., matgraph substitute LiFePO4 Li Na
     """
-    from matgraph.core import substitute_material
     api_key = get_api_key()
     if not api_key and not demo:
         console.print("[red]Error: MP_API_KEY is not set.[/red]")
@@ -355,9 +363,9 @@ def substitute(formula: str, elem_out: str, elem_in: str, seed: Optional[int] = 
             console.print(BANNER)
             res = demo_substitute(formula, elem_out, elem_in)
         else:
-            res = substitute_material(formula, elem_out, elem_in, api_key, seed=seed)
+            res = substitute_material(formula, elem_out, elem_in, api_key or "", seed=seed)
         
-        table = Table(title=f"Thermodynamic Stability Analysis")
+        table = Table(title="Thermodynamic Stability Analysis")
         table.add_column("Material", style="magenta")
         table.add_column("Predicted Energy (M3GNet)", style="blue")
         table.add_column("Status", style="bold")
@@ -394,7 +402,6 @@ def phonon(formula: str, method: str = typer.Option("dfpt", "--method", help="Ph
     console.print(f"[cyan]Fetching Phonon DOS for {formula} using method '{method}'...[/cyan]")
     try:
         dos_data = fetch_phonon_dos(formula, api_key, phonon_method=method)
-        freqs = dos_data["frequencies"]
         if method == "dfpt" and dos_data.get("frequencies") is not None:
             console.print(f"Phonon DOS fetched successfully via {method} for {formula}.")
             console.print(f"Number of frequency points: {len(dos_data['frequencies'])}")
@@ -459,7 +466,7 @@ def design(
 def relax(
     formula: str,
     steps: int = typer.Option(10, "--steps", help="Number of relaxation steps"),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Seed"),
+    seed: int | None = typer.Option(None, "--seed", help="Seed"),
     api_key: str = typer.Option(None, envvar="MP_API_KEY", help="Materials Project API Key")
 ):
     """
@@ -485,8 +492,8 @@ def evolve(
     formula: str,
     population: int = typer.Option(10, "--population", help="Number of structures in each generation"),
     generations: int = typer.Option(5, "--generations", help="Number of generations to evolve"),
-    allowed_elements: Optional[str] = typer.Option(None, "--allowed-elements", help="Comma-separated allowed elements (overrides MATGRAPH_GA_ELEMENTS)"),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Seed for determinism"),
+    allowed_elements: str | None = typer.Option(None, "--allowed-elements", help="Comma-separated allowed elements (overrides MATGRAPH_GA_ELEMENTS)"),
+    seed: int | None = typer.Option(None, "--seed", help="Seed for determinism"),
     api_key: str = typer.Option(None, envvar="MP_API_KEY", help="Materials Project API Key")
 ):
     """
@@ -498,7 +505,7 @@ def evolve(
     console.print(f"[bold cyan]🧬 Starting Genetic Algorithm Evolution for {formula}[/bold cyan]")
     console.print(f"Population Size: {population} | Generations: {generations}")
     
-    with console.status(f"[bold green]Running Generation Evolution (Evaluating M3GNet Energies)..."):
+    with console.status("[bold green]Running Generation Evolution (Evaluating M3GNet Energies)..."):
         try:
             elems = [s.strip() for s in allowed_elements.split(",")] if allowed_elements else None
             history = sdk.evolve(formula, population_size=population, generations=generations, allowed_elements=elems, seed=seed)
@@ -530,7 +537,7 @@ def dft(
     formula: str,
     code: str = typer.Option("vasp", "--code", help="DFT code: 'vasp' or 'qe'"),
     output_dir: str = typer.Option("dft_inputs", "--output-dir", help="Output directory for DFT files"),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Seed"),
+    seed: int | None = typer.Option(None, "--seed", help="Seed"),
     api_key: str = typer.Option(None, envvar="MP_API_KEY"),
 ):
     """
@@ -578,8 +585,9 @@ def stability(
             try:
                 from matgraph.core import ml_hull
                 ml = ml_hull(formula, api_key, model="m3gnet")
-                t2 = Table(title=f"ML E_hull (M3GNet, competing phases)")
-                t2.add_column("Material ID"); t2.add_column("Formula"); t2.add_column("E_hull ML (eV/atom)"); t2.add_column("E_hull MP"); t2.add_column("Unc")
+                t2 = Table(title="ML E_hull (M3GNet, competing phases)")
+                for col in ("Material ID", "Formula", "E_hull ML (eV/atom)", "E_hull MP", "Unc"):
+                    t2.add_column(col)
                 for r in ml[:10]:
                     t2.add_row(r["material_id"], r["formula"], f"{r['energy_above_hull_ml']:.4f}" if r["energy_above_hull_ml"] is not None else "N/A", f"{r['energy_above_hull_mp']:.4f}", f"{r['ml_uncertainty']:.3f}" if r["ml_uncertainty"] else "N/A")
                 console.print(t2)
@@ -716,6 +724,7 @@ def track_init(project: str = typer.Option("matgraph", "--project", "-p"), name:
 def track_log(run: str = typer.Option(..., "--run", "-r"), metrics: str = typer.Option(..., "--metrics", "-m", help="JSON metrics"), step: int = typer.Option(None, "--step")):
     """wandb.log-like."""
     import json
+
     from matgraph.tracking.store import log_metrics
     log_metrics(run, json.loads(metrics), step=step)
     console.print(f"[green]Logged to {run}[/green]")
@@ -730,11 +739,13 @@ def track_artifact(run: str = typer.Option(..., "--run", "-r"), path: str = type
 @track_app.command("ls")
 def track_ls(project: str = typer.Option(None, "--project", "-p")):
     """List runs (like wandb)."""
-    from matgraph.tracking.store import list_runs
     from rich.table import Table
+
+    from matgraph.tracking.store import list_runs
     runs = list_runs(project=project)
     t = Table(title="Runs")
-    t.add_column("ID"); t.add_column("Project"); t.add_column("Name"); t.add_column("Status"); t.add_column("Summary")
+    for col in ("ID", "Project", "Name", "Status", "Summary"):
+        t.add_column(col)
     for r in runs[:20]:
         t.add_row(r["id"], r["project"], r["name"], r["status"], str(r["summary"])[:60])
     console.print(t)
@@ -742,11 +753,12 @@ def track_ls(project: str = typer.Option(None, "--project", "-p")):
 @track_app.command("show")
 def track_show(run: str = typer.Argument(..., help="Run ID")):
     """Show run details."""
+
     from matgraph.tracking.store import get_run
-    import json
     r = get_run(run)
     if not r:
-        console.print(f"[red]Run {run} not found[/red]"); raise typer.Exit(1)
+        console.print(f"[red]Run {run} not found[/red]")
+        raise typer.Exit(1)
     console.print(f"[bold]{r['id']} {r['project']}/{r['name']} {r['status']}[/bold]")
     console.print(f"Config: {r['config']}")
     console.print(f"Metrics: {r['metrics'][-5:]}")
@@ -756,7 +768,8 @@ def track_show(run: str = typer.Argument(..., help="Run ID")):
 def track_login(api_key: str = typer.Option(None, "--api-key", "-k", help="W&B API key (or set WANDB_API_KEY)"), host: str = typer.Option(None, "--host", "-h", help="W&B base URL for private instance (WANDB_BASE_URL)")):
     """Store W&B secrets — like `wandb login`. Supports `export WANDB_API_KEY` too."""
     import getpass
-    from matgraph.config import save_wandb_key, get_wandb_key
+
+    from matgraph.config import get_wandb_key, save_wandb_key
     if not api_key:
         # prompt securely if not passed
         try:
@@ -764,14 +777,14 @@ def track_login(api_key: str = typer.Option(None, "--api-key", "-k", help="W&B A
         except Exception:
             api_key = typer.prompt("Enter W&B API key", hide_input=True)
     if not api_key:
-        console.print("[red]No API key provided. Set WANDB_API_KEY env or pass --api-key[/red]"); raise typer.Exit(1)
+        console.print("[red]No API key provided. Set WANDB_API_KEY env or pass --api-key[/red]")
+        raise typer.Exit(1)
     save_wandb_key(api_key, host=host)
     masked = api_key[:4] + "*"*(len(api_key)-8) + api_key[-4:] if len(api_key)>8 else "***"
     console.print(f"[green]W&B API key saved to ~/.matgraph/config.json ({masked})[/green]")
     if host:
         console.print(f"[cyan]W&B host set to {host}[/cyan]")
     # verify
-    from matgraph.config import get_wandb_key
     if get_wandb_key():
         console.print("[dim]Try: WANDB_MODE=online matgraph track init --project my-proj  (or sdk.predict(track=True))[/dim]")
 
@@ -786,7 +799,8 @@ def track_logout():
 @track_app.command("sweep")
 def track_sweep(project: str = typer.Option("matgraph", "--project", "-p"), count: int = typer.Option(5, "--count", "-c", help="Number of trials")):
     """W&B sweep-like: random search over GA hyperparams."""
-    import random, json
+    import random
+
     from matgraph.tracking import init
     for i in range(count):
         cfg = {"population": random.choice([5,10,20]), "generations": random.choice([3,5,10]), "mutate": round(random.uniform(0.05,0.3),2)}
@@ -799,18 +813,22 @@ def track_sweep(project: str = typer.Option("matgraph", "--project", "-p"), coun
 @track_app.command("export")
 def track_export(run: str = typer.Option(None, "--run", "-r", help="Run ID or project name"), project: str = typer.Option(None, "--project", "-p"), format: str = typer.Option("csv", "--format", "-f", help="csv|json|parquet"), out: str = typer.Option(None, "--out", "-o", help="Output file")):
     """Export runs/metrics (like wandb export) — local-first."""
-    import json, pathlib
-    from matgraph.tracking.store import list_runs, get_run
+    import json
+    import pathlib
+
+    from matgraph.tracking.store import get_run, list_runs
     rows=[]
     if run:
         r=get_run(run)
         if not r:
-            console.print(f"[red]Run {run} not found[/red]"); raise typer.Exit(1)
+            console.print(f"[red]Run {run} not found[/red]")
+            raise typer.Exit(1)
         rows=[r]
     else:
         rows=list_runs(project=project)
     if not rows:
-        console.print("[yellow]No runs found[/yellow]"); return
+        console.print("[yellow]No runs found[/yellow]")
+        return
     # flatten
     flat=[]
     for r in rows:
@@ -825,15 +843,18 @@ def track_export(run: str = typer.Option(None, "--run", "-r", help="Run ID or pr
         keys=sorted({k for d in flat for k in d})
         with open(out_path,"w", newline="") as f:
             w=csv.DictWriter(f, fieldnames=keys)
-            w.writeheader(); w.writerows(flat)
+            w.writeheader()
+            w.writerows(flat)
     elif format=="parquet":
         try:
             import pandas as pd
             pd.DataFrame(flat).to_parquet(out_path, index=False)
         except Exception as e:
-            console.print(f"[red]Need pandas+pyarrow: {e}[/red]"); raise typer.Exit(1)
+            console.print(f"[red]Need pandas+pyarrow: {e}[/red]")
+            raise typer.Exit(1) from e
     else:
-        console.print("[red]format must be csv|json|parquet[/red]"); raise typer.Exit(1)
+        console.print("[red]format must be csv|json|parquet[/red]")
+        raise typer.Exit(1)
     console.print(f"[green]Exported {len(flat)} runs to {out_path} ({format})[/green]")
 
 @track_app.command("dashboard")
@@ -842,19 +863,24 @@ def track_dashboard(port: int = typer.Option(8001, "--port"), tui: bool = typer.
     if tui:
         try:
             from rich.table import Table
+
             from matgraph.tracking.store import list_runs
             runs=list_runs()
             t=Table(title="MatGraph Tracking — TUI")
-            t.add_column("ID"); t.add_column("Project"); t.add_column("Name"); t.add_column("Status"); t.add_column("Summary")
+            for col in ("ID", "Project", "Name", "Status", "Summary"):
+                t.add_column(col)
             for r in runs[:30]:
                 t.add_row(r["id"], r["project"], r["name"], r["status"], str(r["summary"])[:80])
             console.print(t)
             console.print("[dim]TUI: use matgraph track dashboard (web) for live refresh, or track ls[/dim]")
             return
         except Exception as e:
-            console.print(f"[red]TUI error: {e}[/red]"); return
+            console.print(f"[red]TUI error: {e}[/red]")
+            return
     try:
-        import gradio as gr, pandas as pd
+        import gradio as gr
+        import pandas as pd
+
         from matgraph.tracking.store import list_runs
         def load():
             runs=list_runs()
@@ -887,8 +913,8 @@ def config_set(key: str = typer.Argument(...), value: str = typer.Argument(...))
 @config_app.command("list")
 def config_list():
     """List all config (like gh config list)."""
+
     from matgraph.settings import settings
-    import json, pathlib
     cfg_path = settings.config_file
     if cfg_path.exists():
         console.print(cfg_path.read_text())
@@ -904,7 +930,8 @@ def benchmark(formula: str = typer.Option("Si", "--formula", "-f", help="Formula
     """Benchmark: train/val/test split → MAE/RMSE/R2. Use --time-split for discovery-time evaluation."""
     api_key = get_api_key()
     if not api_key:
-        console.print("[red]MP_API_KEY not set[/red]"); raise typer.Exit(1)
+        console.print("[red]MP_API_KEY not set[/red]")
+        raise typer.Exit(1)
     console.print(f"[cyan]Benchmarking {model} on {formula} (test_size={test_size} time_split={time_split})...[/cyan]")
     try:
         from matgraph.core import run_pipeline
@@ -915,21 +942,22 @@ def benchmark(formula: str = typer.Option("Si", "--formula", "-f", help="Formula
             from matgraph.evals.benchmark import time_split_benchmark
             m = time_split_benchmark(results, test_size=test_size)
             if "error" in m:
-                console.print(f"[red]{m['error']}[/red]"); raise typer.Exit(1)
+                console.print(f"[red]{m['error']}[/red]")
+                raise typer.Exit(1)
             mae, rmse, r2, n = m["mae"], m["rmse"], m["r2"], m["n_test"]
             console.print(f"[green]Time-split MAE: {mae:.4f} RMSE: {rmse:.4f} R2: {r2:.3f} (n={n}) stable_true={m['stable_true']} stable_pred={m['stable_pred']}[/green]")
         else:
-            import random
-            from sklearn.model_selection import train_test_split
             from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+            from sklearn.model_selection import train_test_split
             y_true = [r["true_form_energy"] for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
             y_pred = [r["predicted_form_energy"] for r in results if r.get("true_form_energy") is not None and r.get("predicted_form_energy") is not None]
             if len(y_true) < 2:
-                console.print("[red]Not enough true/pred pairs[/red]"); raise typer.Exit(1)
+                console.print("[red]Not enough true/pred pairs[/red]")
+                raise typer.Exit(1)
             if len(y_true) >= 5:
-                _, X_test, _, y_test = train_test_split(list(zip(y_true,y_pred)), y_true, test_size=test_size, random_state=42)
-                y_true_t = [t for _,t in zip(X_test, y_true)][:len(X_test)]
-                y_pred_t = [p for _,p in zip(X_test, y_pred)][:len(X_test)]
+                _, X_test, _, _ = train_test_split(list(zip(y_true, y_pred)), y_true, test_size=test_size, random_state=42)
+                y_true_t = [t for t, _ in X_test]
+                y_pred_t = [p for _, p in X_test]
             else:
                 y_true_t, y_pred_t = y_true, y_pred
             mae = mean_absolute_error(y_true_t, y_pred_t)
@@ -955,15 +983,18 @@ def benchmark(formula: str = typer.Option("Si", "--formula", "-f", help="Formula
         raise
     except Exception as e:
         console.print(f"[red]Benchmark error: {e}[/red]")
+        raise typer.Exit(1) from e
 
 @app.command()
 def generate(chemistry: str = typer.Option("Li-Fe-O", "--chemistry", "-c", help="Dash-separated elements, e.g. Li-Fe-O"), count: int = typer.Option(10, "--count", "-n", help="Hypothetical structures to generate"), model: str = typer.Option("m3gnet", "--model", "-m"), diffusion: bool = typer.Option(False, "--diffusion", help="Use real diffusion (MatterGen/DiffCSP/CDVAE) — fails if not installed, no heuristic fallback")):
     """Matterverse-lite: generate screening. With --diffusion, requires real checkpoint (fails honestly)."""
     import random
+
     from matgraph.tracking import init
     api_key = get_api_key()
     if not api_key:
-        console.print("[red]MP_API_KEY not set[/red]"); raise typer.Exit(1)
+        console.print("[red]MP_API_KEY not set[/red]")
+        raise typer.Exit(1)
     elems = [e.strip() for e in chemistry.split("-") if e.strip()]
     console.print(f"[cyan]Generating {count} hypothetical {chemistry} with {model}{' +diffusion' if diffusion else ''}...[/cyan]")
     try:
@@ -972,9 +1003,8 @@ def generate(chemistry: str = typer.Option("Li-Fe-O", "--chemistry", "-c", help=
             hypos = diffusion_generate(chemistry, count)
             console.print(f"[dim]Real diffusion: {len(hypos)} candidates[/dim]")
         else:
-            base_formula = "".join(elems[:2]) if len(elems)>=2 else elems[0]
             hypos = []
-            for i in range(count):
+            for _ in range(count):
                 comp = "".join(f"{e}{random.randint(1,3)}" for e in random.sample(elems, k=min(3,len(elems))))
                 hypos.append(comp)
         # screen via run_pipeline if exists, else mock
@@ -996,11 +1026,12 @@ def generate(chemistry: str = typer.Option("Li-Fe-O", "--chemistry", "-c", help=
         run.log_table("top5", ["formula","eform"], [[h,e] for h,e in results[:5]])
         run.finish()
         table=Table(title=f"Top 5/{count} hypothetical {chemistry} by {model}")
-        table.add_column("Formula"); table.add_column("Eform (eV/atom)")
+        table.add_column("Formula")
+        table.add_column("Eform (eV/atom)")
         for h,e in results[:5]:
             table.add_row(h, f"{e:.3f}")
         console.print(table)
-        console.print(f"[dim]Logged to tracking project generate[/dim]")
+        console.print("[dim]Logged to tracking project generate[/dim]")
     except Exception as e:
         console.print(f"[red]Generate error: {e}[/red]")
 
@@ -1014,11 +1045,13 @@ def dataset_version(path: str = typer.Argument(..., help="CSV or CIF dir to vers
 @app.command()
 def dataset_list():
     """List versioned datasets."""
-    from matgraph.data.versioning import list_datasets
     from rich.table import Table
+
+    from matgraph.data.versioning import list_datasets
     rows=list_datasets()
     t=Table(title="Datasets")
-    t.add_column("Version"); t.add_column("Path"); t.add_column("Hash")
+    for col in ("Version", "Path", "Hash"):
+        t.add_column(col)
     for r in rows[:20]:
         t.add_row(r["version"], r["path"], r["hash"])
     console.print(t)
@@ -1041,7 +1074,8 @@ def train(
         res = _ft(data_path=data, base=base, epochs=epochs, project=project, target=target,
                   lr=lr, patience=patience or None, seed=seed)
     except (MatGraphError, ValueError, FileNotFoundError, ImportError) as e:
-        console.print(f"[red]Training failed: {e}[/red]"); raise typer.Exit(1)
+        console.print(f"[red]Training failed: {e}[/red]")
+        raise typer.Exit(1) from e
     m = res["metrics"]
     console.print(f"[green]Trained on {m['n_train']} crystals, validated on {m['n_val']} → {res['model_id']}[/green]")
     console.print(f"Validation MAE: [bold]{m['val_mae']:.4f}[/bold] (best epoch {m['best_epoch']} of {m['epochs_run']})")
@@ -1061,7 +1095,8 @@ def finetune(
         from matgraph.training.finetune import finetune as _ft
         res = _ft(data_path=data, base=base, epochs=epochs, project=project, target=target)
     except (MatGraphError, ValueError, FileNotFoundError, ImportError) as e:
-        console.print(f"[red]Finetune failed: {e}[/red]"); raise typer.Exit(1)
+        console.print(f"[red]Finetune failed: {e}[/red]")
+        raise typer.Exit(1) from e
     console.print(f"[green]Finetuned on {res['n']} crystals → {res['model_id']}[/green]")
     console.print(f"Metrics: {res['metrics']}")
     console.print(f"Artifact: {res['artifact']}")
@@ -1072,16 +1107,18 @@ app.add_typer(nn_app, name="nn")
 @nn_app.command("predict")
 def nn_predict(
     data: str = typer.Option(..., "--data", "-d", help="Dataset .csv or .jsonl (target column optional for prediction)"),
-    checkpoint: list[str] = typer.Option(..., "--checkpoint", "-c", help="Checkpoint .pt; repeat for an ensemble (spread = uncertainty)"),
+    checkpoint: list[str] = typer.Option(..., "--checkpoint", "-c", help="Checkpoint .pt; repeat for an ensemble (spread = uncertainty)"),  # noqa: B008
     target: str = typer.Option("formation_energy_per_atom", "--target", "-t"),
-    out: Optional[str] = typer.Option(None, "--out", "-o", help="Optional CSV output path"),
+    out: str | None = typer.Option(None, "--out", "-o", help="Optional CSV output path"),
 ):
     """Predict with one or more trained checkpoints. Several checkpoints also give the std across them."""
     import csv as _csv
+
     from matgraph.exceptions import MatGraphError
     try:
         from torch.utils.data import DataLoader
-        from matgraph.nn import Trainer, collate_crystals, load_checkpoint, CrystalDataset
+
+        from matgraph.nn import Trainer, collate_crystals, load_checkpoint
         from matgraph.nn.data import load_dataset
         from matgraph.nn.ensemble import predict_ensemble
         ds = load_dataset(data, target)
@@ -1093,7 +1130,8 @@ def nn_predict(
         else:
             mean, std = predict_ensemble(models, loader, device="cpu")
     except (MatGraphError, ValueError, FileNotFoundError, ImportError) as e:
-        console.print(f"[red]Predict failed: {e}[/red]"); raise typer.Exit(1)
+        console.print(f"[red]Predict failed: {e}[/red]")
+        raise typer.Exit(1) from e
 
     rows = []
     for i, g in enumerate(ds.graphs):
@@ -1112,7 +1150,8 @@ def nn_predict(
     if out:
         with open(out, "w", newline="") as fh:
             w = _csv.DictWriter(fh, fieldnames=list(rows[0]))
-            w.writeheader(); w.writerows(rows)
+            w.writeheader()
+            w.writerows(rows)
         console.print(f"Wrote {len(rows)} rows → {out}")
 
 @app.command(name="al-loop")
@@ -1127,17 +1166,18 @@ def al_loop(
     iterations: int = typer.Option(1, "--iterations", help="AL iterations: pool→ML→acquisition→DFT→dataset→retrain→repeat"),
     beta: float = typer.Option(2.0, "--beta", help="UCB beta parameter"),
     xi: float = typer.Option(0.01, "--xi", help="EI xi parameter"),
-    seed: Optional[int] = typer.Option(None, "--seed", help="Random seed for determinism"),
+    seed: int | None = typer.Option(None, "--seed", help="Random seed for determinism"),
     retrain: bool = typer.Option(False, "--retrain", help="Retrain finetune on dataset after each DFT batch"),
-    dataset: Optional[str] = typer.Option(None, "--dataset", help="Dataset JSONL path (default: dft_inputs/{formula}_AL_dataset.jsonl)"),
+    dataset: str | None = typer.Option(None, "--dataset", help="Dataset JSONL path (default: dft_inputs/{formula}_AL_dataset.jsonl)"),
     output_dir: str = typer.Option("dft_inputs", "--output-dir", help="Root for DFT inputs"),
-    candidate_pool: Optional[str] = typer.Option(None, "--candidate-pool", help="Comma-separated explicit pool (overrides --pool-size)"),
-    api_key: Optional[str] = typer.Option(None, envvar="MP_API_KEY", help="Materials Project API Key"),
+    candidate_pool: str | None = typer.Option(None, "--candidate-pool", help="Comma-separated explicit pool (overrides --pool-size)"),
+    api_key: str | None = typer.Option(None, envvar="MP_API_KEY", help="Materials Project API Key"),
 ):
     """Phase 4 real AL loop: candidate pool → ML → uncertainty+E_hull → acquisition (max uncertainty/EI/UCB) → DFT → dataset → retrain → repeat. Also DFT execution layer: local/Slurm/PBS/SSH → VASP/QE → parser → dataset."""
     api_key = api_key or get_api_key()
     if not api_key:
-        console.print("[red]MP_API_KEY not set[/red]"); raise typer.Exit(1)
+        console.print("[red]MP_API_KEY not set[/red]")
+        raise typer.Exit(1)
     from matgraph.core import active_learning_loop as _al
     pool = [s.strip() for s in candidate_pool.split(",")] if candidate_pool else None
     try:
@@ -1148,7 +1188,8 @@ def al_loop(
             output_dir=output_dir, candidate_pool=pool,
         )
     except Exception as e:
-        console.print(f"[red]AL loop error: {e}[/red]"); raise typer.Exit(1)
+        console.print(f"[red]AL loop error: {e}[/red]")
+        raise typer.Exit(1) from e
     # Summary table
     try:
         table = Table(title=f"AL Loop: {formula} | {res['acquisition']} | {res['job_manager']} | {res['iterations']} iter")
@@ -1171,10 +1212,8 @@ def al_loop(
     console.print(f"[dim]DFT compat dir: {res.get('dft', {}).get('directory')}[/dim]")
 
 # Alias for underscore invocation (typer also maps hyphen->underscore auto, but be explicit)
-try:
+with contextlib.suppress(Exception):
     app.command(name="al_loop", hidden=True)(al_loop)
-except Exception:
-    pass
 
 @app.command()
 def vertical(formula: str = typer.Argument(..., help="Formula e.g. LiFePO4"), domain: str = typer.Option("all", "--domain", "-d", help="battery|catalysis|pv|thermo|2d|alloy|defect|all"), use_scientific: bool = typer.Option(True, "--use-scientific/--no-scientific", help="Use pymatgen/BoltzTraP2 when installed")):
@@ -1190,7 +1229,7 @@ def vertical(formula: str = typer.Argument(..., help="Formula e.g. LiFePO4"), do
     if api_key:
         try:
             from matgraph.client import fetch_materials_data
-            docs = fetch_materials_data(formula, api_key)
+            docs = fetch_materials_data(formula, api_key or "")
             if docs:
                 bg = docs[0].band_gap
                 fe = docs[0].formation_energy_per_atom
@@ -1263,7 +1302,7 @@ def battery(
             try:
                 from matgraph.client import fetch_materials_data
 
-                docs = fetch_materials_data(formula, api_key)
+                docs = fetch_materials_data(formula, api_key or "")
                 if docs:
                     struct = docs[0].structure
                     fe = docs[0].formation_energy_per_atom
@@ -1297,9 +1336,11 @@ def model_list():
     console.print(f"Available FMMs: {', '.join(available_models())} (add OMat24-EquiformerV2 soon)")
     regs = list_models()
     if not regs:
-        console.print("[dim]No finetuned models yet — run matgraph finetune --data ...[/dim]"); return
+        console.print("[dim]No finetuned models yet — run matgraph finetune --data ...[/dim]")
+        return
     t=Table(title="Model Registry")
-    t.add_column("ID"); t.add_column("Base"); t.add_column("Dataset"); t.add_column("Metrics")
+    for col in ("ID", "Base", "Dataset", "Metrics"):
+        t.add_column(col)
     for r in regs[:10]:
         t.add_row(r["id"], r["base"], r["dataset"][:30], str(r["metrics"]))
     console.print(t)
@@ -1309,9 +1350,8 @@ def status():
     """Show overall status (like gh status)."""
     from matgraph.cdn import cache_stats
     from matgraph.config import get_api_key, get_wandb_key
-    from matgraph.auth import load_keys
-    from matgraph.tracking.store import list_runs
     from matgraph.models import available_models
+    from matgraph.tracking.store import list_runs
     console.print("[bold cyan]MatGraph Status[/bold cyan]")
     console.print(f"MP_API_KEY: {'set' if get_api_key() else 'not set'}")
     console.print(f"W&B: {'set' if get_wandb_key() else 'not set'}")

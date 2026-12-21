@@ -1,10 +1,17 @@
-import typing
-import strawberry
-from fastapi import FastAPI
-from strawberry.fastapi import GraphQLRouter
-import os
 import asyncio
+import os
+import typing
+
+import strawberry
+from fastapi import Depends, FastAPI, HTTPException, Security, status
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel
+from strawberry.fastapi import GraphQLRouter
+
+from matgraph.auth import is_valid_key
+from matgraph.config import get_api_key as _cfg_get
 from matgraph.core import run_pipeline
+
 
 @strawberry.type
 class MaterialFeatures:
@@ -40,10 +47,11 @@ class Query:
         min_gap: typing.Optional[float] = None,
         max_gap: typing.Optional[float] = None,
         crystal_system: typing.Optional[str] = None,
-        model: typing.Optional[str] = "cgcnn",
+        model: typing.Optional[str] = "m3gnet",
         limit: typing.Optional[int] = None
-    ) -> typing.List[MaterialPrediction]:
-        api_key = os.environ.get("MP_API_KEY")
+    ) -> list[MaterialPrediction]:
+        from matgraph.config import get_api_key as _cfg_get
+        api_key = os.environ.get("MP_API_KEY") or _cfg_get()
         if not api_key:
             raise Exception("MP_API_KEY environment variable is missing.")
             
@@ -51,7 +59,7 @@ class Query:
         eff_limit = limit if limit is not None else settings.graphql_default_limit
         eff_limit = min(eff_limit, settings.graphql_max_limit)
         raw_results = await asyncio.to_thread(
-            run_pipeline, formula, api_key, min_gap, max_gap, crystal_system, model
+            run_pipeline, formula, api_key, min_gap, max_gap, crystal_system, model or "m3gnet"
         )
         
         graphql_results = []
@@ -68,7 +76,7 @@ class Query:
             try:
                 import numpy as np
                 forces = r.get("m3gnet_forces")
-                if forces:
+                if forces is not None and len(forces) > 0:
                     # heuristic: force magnitude spread as proxy; real UQ needs ensemble checkpoint
                     arr = np.array(forces)
                     unc = float(np.std(arr))
@@ -101,13 +109,14 @@ class Query:
         formula: str,
         method: typing.Optional[str] = "dfpt"
     ) -> "PhononDOS":
+        from matgraph.config import get_api_key as _cfg_get
         from matgraph.core import fetch_phonon_dos
-        api_key = os.environ.get("MP_API_KEY")
+        api_key = os.environ.get("MP_API_KEY") or _cfg_get()
         if not api_key:
             raise Exception("MP_API_KEY environment variable is missing.")
             
         raw_result = await asyncio.to_thread(
-            fetch_phonon_dos, formula, api_key, method
+            fetch_phonon_dos, formula, api_key, method or "dfpt"
         )
         
         return PhononDOS(
@@ -123,15 +132,11 @@ class PhononDOS:
     material_id: strawberry.ID
     formula: str
     phonon_method: str
-    frequencies: typing.List[float]
-    densities: typing.List[float]
+    frequencies: list[float]
+    densities: list[float]
 
 schema = strawberry.Schema(query=Query)
 graphql_app = GraphQLRouter(schema)
-
-from fastapi import FastAPI, Depends, HTTPException, Security, status
-from fastapi.security import APIKeyHeader
-from matgraph.auth import is_valid_key
 
 API_KEY_NAME = "x-api-key"
 api_key_header = APIKeyHeader(name=API_KEY_NAME, auto_error=False)
@@ -151,9 +156,6 @@ app = FastAPI(
 app.include_router(graphql_app, prefix="/graphql", dependencies=[Depends(get_api_key)])
 
 # REST fallback for researchers who prefer curl | jq
-from pydantic import BaseModel
-from matgraph.config import get_api_key as _cfg_get
-
 class PredictRESTRequest(BaseModel):
     formula: str
     min_gap: typing.Optional[float] = None
@@ -164,7 +166,9 @@ class PredictRESTRequest(BaseModel):
 
 @app.post("/v1/predict", dependencies=[Depends(get_api_key)])
 async def rest_predict(req: PredictRESTRequest):
-    import asyncio, os
+    import asyncio
+    import os
+
     from matgraph.core import run_pipeline
     api_key = os.getenv("MP_API_KEY") or _cfg_get() or ""
     if not api_key:

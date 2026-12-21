@@ -1,6 +1,7 @@
-import os
 from importlib import reload
+
 import matgraph.settings as s
+
 
 def test_env_overrides(monkeypatch):
     monkeypatch.setenv("MATGRAPH_PES_MODEL", "custom")

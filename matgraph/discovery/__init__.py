@@ -1,11 +1,15 @@
+from __future__ import annotations
+
 from matgraph.core import substitute_material
 from matgraph.ga import CrystalGA
+
 
 def diffusion_generate(chemistry: str, count: int) -> list[str]:
     """Real diffusion only — no silent heuristic fallback. Requires mattergen/diffcsp/cdvae checkpoint."""
     import os
-    from matgraph.settings import settings
+
     from matgraph.exceptions import ModelInferenceError
+    from matgraph.settings import settings
     model = os.getenv("MATGRAPH_DIFFUSION_MODEL", getattr(settings, "diffusion_model", "auto")).lower()
     # Explicit model request must exist
     if model in ("mattergen","matter-gen"):
@@ -57,9 +61,9 @@ def generate_candidate_pool(base_formula: str, pool_size: int = 20, seed: int | 
     from pymatgen.core import Composition
     try:
         comp = Composition(base_formula)
-        elements = [str(e) for e in comp.elements]
+        _ = comp.elements
     except Exception:
-        elements = [base_formula]
+        pass
     pool = set([base_formula])
     allowed = ["Li","Na","K","Mg","Ca","Fe","Co","Ni","Mn","Ti","V","O","S","P","Si","Al","Cu","Zn","Cr"]
     # Simple substitution variants

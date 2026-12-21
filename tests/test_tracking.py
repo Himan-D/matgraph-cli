@@ -18,6 +18,7 @@ def test_wandb_like_tracking(tmp_path, monkeypatch):
 def test_cli_track(tmp_path, monkeypatch):
     monkeypatch.setenv("MATGRAPH_TRACKING_DIR", str(tmp_path/"tracking2"))
     from typer.testing import CliRunner
+
     from matgraph.cli import app
     runner = CliRunner()
     res = runner.invoke(app, ["track","init","--project","cli-proj","--name","cli-run"])

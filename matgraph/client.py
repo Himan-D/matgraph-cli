@@ -1,15 +1,15 @@
 """Thin, testable Materials Project client — no ML logic here."""
 from __future__ import annotations
-from typing import Optional, Tuple, List
-from matgraph.exceptions import DataNotFoundError
+
 
 def fetch_materials_data(
     formula: str,
     api_key: str,
-    band_gap_range: Optional[Tuple[float, float]] = None,
-    crystal_system: Optional[str] = None,
+    band_gap_range: tuple[float, float] | None = None,
+    crystal_system: str | None = None,
 ):
-    search_kwargs = {
+    from typing import Any
+    search_kwargs: dict[str, Any] = {
         "formula": formula,
         "fields": ["material_id", "formula_pretty", "structure", "band_gap", "formation_energy_per_atom", "density", "symmetry", "energy_above_hull", "is_stable"],
     }

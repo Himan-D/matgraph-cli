@@ -1,12 +1,19 @@
 """Local store — SQLite + files, like wandb local."""
 from __future__ import annotations
-import json, time, hashlib, sqlite3
+
+import hashlib
+import json
+import sqlite3
+import time
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Any
+
 
 def _dir() -> Path:
+    import os
+    import tempfile
+
     from matgraph.settings import settings
-    import os, tempfile
     p = os.getenv("MATGRAPH_TRACKING_DIR")
     if p:
         return Path(p).expanduser()
@@ -52,7 +59,7 @@ def new_id() -> str:
     import secrets
     return secrets.token_hex(4)
 
-def create_run(project: str, name: Optional[str], config: Dict[str,Any]) -> str:
+def create_run(project: str, name: str | None, config: dict[str,Any]) -> str:
     _init()
     rid = new_id()
     now = time.time()
@@ -65,7 +72,7 @@ def create_run(project: str, name: Optional[str], config: Dict[str,Any]) -> str:
     (_dir() / rid).mkdir(exist_ok=True)
     return rid
 
-def log_metrics(run_id: str, metrics: Dict[str,Any], step: Optional[int]=None):
+def log_metrics(run_id: str, metrics: dict[str,Any], step: int | None=None):
     _init()
     conn = sqlite3.connect(str(_db()))
     # auto step = max+1
@@ -78,7 +85,7 @@ def log_metrics(run_id: str, metrics: Dict[str,Any], step: Optional[int]=None):
     row = conn.execute("SELECT summary FROM runs WHERE id=?", (run_id,)).fetchone()
     summary = json.loads(row[0]) if row and row[0] else {}
     summary.update(metrics)
-    conn.execute("UPDATE runs SET summary=?, updated_at=? WHERE id=?", (json.dumps(summary), time.time(), run_id))
+    conn.execute("UPDATE runs SET summary=?, updated_at=? WHERE id=?", (json.dumps(summary, default=str), time.time(), run_id))
     conn.commit()
     conn.close()
 
@@ -105,7 +112,7 @@ def finish_run(run_id: str):
     conn.commit()
     conn.close()
 
-def list_runs(project: Optional[str]=None) -> List[Dict[str,Any]]:
+def list_runs(project: str | None=None) -> list[dict[str,Any]]:
     _init()
     conn = sqlite3.connect(str(_db()))
     if project:
@@ -118,15 +125,17 @@ def list_runs(project: Optional[str]=None) -> List[Dict[str,Any]]:
         out.append({"id":r[0],"project":r[1],"name":r[2],"config":json.loads(r[3]),"created_at":r[4],"status":r[5],"summary":json.loads(r[6])})
     return out
 
-def get_run(run_id: str) -> Optional[Dict[str,Any]]:
+def get_run(run_id: str) -> dict[str, Any] | None:
     _init()
     conn = sqlite3.connect(str(_db()))
-    row = conn.execute("SELECT id, project, name, config, created_at, status, summary FROM runs WHERE id=?", (run_id,)).fetchone()
-    if not row:
-        return None
-    metrics = conn.execute("SELECT step, ts, data FROM metrics WHERE run_id=? ORDER BY step", (run_id,)).fetchall()
-    arts = conn.execute("SELECT name, type, path, digest, created_at FROM artifacts WHERE run_id=?", (run_id,)).fetchall()
-    conn.close()
+    try:
+        row = conn.execute("SELECT id, project, name, config, created_at, status, summary FROM runs WHERE id=?", (run_id,)).fetchone()
+        if not row:
+            return None
+        metrics = conn.execute("SELECT step, ts, data FROM metrics WHERE run_id=? ORDER BY step", (run_id,)).fetchall()
+        arts = conn.execute("SELECT name, type, path, digest, created_at FROM artifacts WHERE run_id=?", (run_id,)).fetchall()
+    finally:
+        conn.close()
     return {
         "id":row[0],"project":row[1],"name":row[2],"config":json.loads(row[3]),"created_at":row[4],"status":row[5],"summary":json.loads(row[6]),
         "metrics":[{"step":m[0],"ts":m[1],"data":json.loads(m[2])} for m in metrics],

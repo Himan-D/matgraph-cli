@@ -1,2 +1,3 @@
-matgraph-cli==1.5.1
-pandas
+matgraph-cli[ml]>=3.0.1
+gradio>=4.44.1
+pandas>=2.0.0

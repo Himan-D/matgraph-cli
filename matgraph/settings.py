@@ -1,18 +1,18 @@
 """Central settings — no hardcodes in business logic. Env prefix MATGRAPH_ wins over file."""
 from __future__ import annotations
+
 import os
-import json
 from pathlib import Path
-from typing import Dict, List, Optional
 
 try:
-    from pydantic_settings import BaseSettings
     from pydantic import Field, field_validator
+    from pydantic_settings import BaseSettings
     _HAS_PYDANTIC_SETTINGS = True
 except Exception:
     _HAS_PYDANTIC_SETTINGS = False
     BaseSettings = object  # type: ignore
-    Field = lambda default=None, **kw: default  # type: ignore
+    def Field(default=None, **kw):  # type: ignore
+        return default
 
 def _env_path(name: str, default: Path) -> Path:
     v = os.getenv(name)
@@ -32,7 +32,7 @@ def _env_float(name: str, default: float) -> float:
     except Exception:
         return default
 
-def _env_list(name: str, default: List[str]) -> List[str]:
+def _env_list(name: str, default: list[str]) -> list[str]:
     v = os.getenv(name)
     if v is None or v == "":
         return default
@@ -45,7 +45,7 @@ if _HAS_PYDANTIC_SETTINGS:
         # models
         pes_model: str = Field(default="M3GNet-PES-MatPES-PBE-2025.2")
         eform_model: str = Field(default="M3GNet-Eform-MP-2019.4.1")
-        model_registry_path: Optional[Path] = None
+        model_registry_path: Path | None = None
         enable_ml_band_gap: bool = False
         band_gap_note: str = "predicted_band_gap is None — no ML band-gap model shipped. Filter on true_band_gap only."
 
@@ -53,7 +53,7 @@ if _HAS_PYDANTIC_SETTINGS:
         cache_dir: Path = Field(default=Path.home() / ".matgraph_cache")
         cache_db_name: str = "cache.db"
         cache_ttl_s: int = 3600
-        cache_ttl_map: Dict[str, int] = {"pipeline": 3600, "phonon": 86400, "elastic": 86400, "dielectric": 86400}
+        cache_ttl_map: dict[str, int] = {"pipeline": 3600, "phonon": 86400, "elastic": 86400, "dielectric": 86400}
 
         # config
         config_dir: Path = Field(default=Path.home() / ".matgraph")
@@ -65,7 +65,7 @@ if _HAS_PYDANTIC_SETTINGS:
         auth_default_ttl_days: int = 90
 
         # GA
-        ga_allowed_elements: List[str] = Field(default=["Li","Na","K","Mg","Ca","Fe","Co","Ni","Mn","Ti","V","O","S","P","Si"])
+        ga_allowed_elements: list[str] = Field(default=["Li","Na","K","Mg","Ca","Fe","Co","Ni","Mn","Ti","V","O","S","P","Si"])
         ga_mutate_intensity: float = 0.1
         ga_init_mutate_intensity: float = 0.2
         ga_scale_jitter: float = 0.05
@@ -109,7 +109,7 @@ if _HAS_PYDANTIC_SETTINGS:
         vertical_thermo_model: str = Field(default="m3gnet")
         vertical_twodexfol_model: str = Field(default="m3gnet")
         vertical_use_scientific: bool = Field(default=True)
-        vertical_checkpoint: Optional[Path] = Field(default=None)
+        vertical_checkpoint: Path | None = Field(default=None)
         # physics constants (env-overridable, not hardcoded in business logic)
         faraday_constant: float = Field(default=96485.0)
         # learned DL params (env-overridable) — voltage = -eform * w + b
@@ -135,7 +135,8 @@ else:
     class _Fallback:
         pes_model = os.getenv("MATGRAPH_PES_MODEL", "M3GNet-PES-MatPES-PBE-2025.2")
         eform_model = os.getenv("MATGRAPH_EFORM_MODEL", "M3GNet-Eform-MP-2019.4.1")
-        model_registry_path = Path(os.getenv("MATGRAPH_MODEL_REGISTRY_PATH")) if os.getenv("MATGRAPH_MODEL_REGISTRY_PATH") else None
+        _reg_path = os.getenv("MATGRAPH_MODEL_REGISTRY_PATH")
+        model_registry_path = Path(_reg_path) if _reg_path else None
         enable_ml_band_gap = os.getenv("MATGRAPH_ENABLE_ML_BAND_GAP","false").lower() in ("1","true","yes")
         band_gap_note = os.getenv("MATGRAPH_BAND_GAP_NOTE", "predicted_band_gap is None — no ML band-gap model shipped. Filter on true_band_gap only.")
         cache_dir = _env_path("MATGRAPH_CACHE_DIR", Path.home()/".matgraph_cache")
@@ -173,7 +174,8 @@ else:
         vertical_thermo_model = os.getenv("MATGRAPH_VERTICAL_THERMO_MODEL","m3gnet")
         vertical_twodexfol_model = os.getenv("MATGRAPH_VERTICAL_TWODEXFOL_MODEL","m3gnet")
         vertical_use_scientific = os.getenv("MATGRAPH_VERTICAL_USE_SCIENTIFIC","true").lower() in ("1","true","yes")
-        vertical_checkpoint = Path(os.getenv("MATGRAPH_VERTICAL_CHECKPOINT")) if os.getenv("MATGRAPH_VERTICAL_CHECKPOINT") else None
+        _v_ckpt = os.getenv("MATGRAPH_VERTICAL_CHECKPOINT")
+        vertical_checkpoint = Path(_v_ckpt) if _v_ckpt else None
         faraday_constant = _env_float("MATGRAPH_FARADAY_CONSTANT",96485.0)
         battery_voltage_w = _env_float("MATGRAPH_BATTERY_VOLTAGE_W",0.95)
         battery_voltage_b = _env_float("MATGRAPH_BATTERY_VOLTAGE_B",2.1)
@@ -182,7 +184,7 @@ else:
         d_band_bias = _env_float("MATGRAPH_D_BAND_BIAS",-0.15)
         oh_scale = _env_float("MATGRAPH_OH_SCALE",0.48)
         oh_bias = _env_float("MATGRAPH_OH_BIAS",-1.18)
-    settings = _Fallback()
+    settings = _Fallback()  # type: ignore[assignment]
 
 # helpers
 def cache_db_path() -> Path:

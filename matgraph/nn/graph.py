@@ -6,8 +6,9 @@ fractional coordinates and atomic numbers (a plain dict, see ``structure_to_dict
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Sequence
+from typing import Any
 
 import numpy as np
 import torch
@@ -25,7 +26,7 @@ class CrystalGraph:
     atomic_numbers: torch.Tensor  # (N,) long, values in [1, 118]
     edge_index: torch.Tensor  # (2, E) long
     edge_distance: torch.Tensor  # (E,) float
-    target: Optional[torch.Tensor] = None  # (T,) float
+    target: torch.Tensor | None = None  # (T,) float
 
 
 @dataclass
@@ -37,9 +38,9 @@ class CrystalBatch:
     edge_distance: torch.Tensor  # (E,)
     crystal_index: torch.Tensor  # (N,) which crystal each atom belongs to
     num_crystals: int
-    target: Optional[torch.Tensor] = None  # (B, T)
+    target: torch.Tensor | None = None  # (B, T)
 
-    def to(self, device: torch.device | str) -> "CrystalBatch":
+    def to(self, device: torch.device | str) -> CrystalBatch:
         return CrystalBatch(
             atomic_numbers=self.atomic_numbers.to(device),
             edge_index=self.edge_index.to(device),
@@ -56,7 +57,7 @@ def build_crystal_graph(
     atomic_numbers: Sequence[int],
     cutoff: float = 6.0,
     max_neighbors: int = 12,
-    target: Optional[Sequence[float]] = None,
+    target: Sequence[float] | None = None,
 ) -> CrystalGraph:
     """Build the periodic neighbor graph of one crystal.
 
@@ -119,7 +120,7 @@ def build_crystal_graph(
     )
 
 
-def structure_to_dict(structure) -> Dict[str, Any]:
+def structure_to_dict(structure) -> dict[str, Any]:
     """Serialize a pymatgen ``Structure`` (duck-typed) to the plain-dict format."""
     return {
         "lattice": np.asarray(structure.lattice.matrix).tolist(),
@@ -129,10 +130,10 @@ def structure_to_dict(structure) -> Dict[str, Any]:
 
 
 def graph_from_dict(
-    structure: Dict[str, Any],
+    structure: dict[str, Any],
     cutoff: float = 6.0,
     max_neighbors: int = 12,
-    target: Optional[Sequence[float]] = None,
+    target: Sequence[float] | None = None,
 ) -> CrystalGraph:
     """Build a graph from ``{"lattice", "frac_coords", "atomic_numbers"}``."""
     missing = {"lattice", "frac_coords", "atomic_numbers"} - set(structure)

@@ -1,13 +1,17 @@
 """Battery vertical — ML + pymatgen.apps.battery scientific."""
 from __future__ import annotations
-from typing import Dict, Any
-def battery_metrics(formula: str, structure=None, formation_energy_per_atom: float | None = None) -> Dict[str, Any]:
+
+from typing import Any
+
+
+def battery_metrics(formula: str, structure=None, formation_energy_per_atom: float | None = None) -> dict[str, Any]:
     from pymatgen.core import Composition
+
     from matgraph.settings import settings
-    from matgraph.verticals._ml import ml_eform, dl_voltage, scientific_battery_voltage
+    from matgraph.verticals._ml import dl_voltage, ml_eform, scientific_battery_voltage
     comp = Composition(formula)
     molar_mass = comp.weight
-    n_li = comp["Li"] if "Li" in comp else 0
+    n_li = comp.get("Li", 0)
     faraday = float(settings.faraday_constant)
     capacity = (n_li * faraday / (3.6 * molar_mass)) if molar_mass else 0
     eform = formation_energy_per_atom

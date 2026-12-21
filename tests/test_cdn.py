@@ -1,9 +1,10 @@
-import os, tempfile, pathlib
 from matgraph import cdn
+
 
 def test_cache_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setenv("MATGRAPH_CACHE_DIR", str(tmp_path))
     from importlib import reload
+
     import matgraph.settings as st
     reload(st)
     reload(cdn)

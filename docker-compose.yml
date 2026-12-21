@@ -5,6 +5,7 @@ services:
     environment:
       - MP_API_KEY=${MP_API_KEY}
       - MATGRAPH_CACHE_DIR=/data/cache
+      - MATGRAPH_AUTH_KEYS_FILE=/data/cache/keys.json
       - MATGRAPH_GRAPHQL_DEFAULT_LIMIT=10
     volumes:
       - matcache:/data/cache

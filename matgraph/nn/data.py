@@ -4,11 +4,12 @@ from __future__ import annotations
 import csv
 import json
 import random
+from collections.abc import Iterable, Sequence
 from pathlib import Path
-from typing import Any, Iterable, List, Optional, Sequence, Tuple
+from typing import Any
 
 from matgraph.exceptions import ConfigError, ValidationError
-from matgraph.nn.graph import CrystalGraph, CrystalDataset, graph_from_dict, structure_to_dict
+from matgraph.nn.graph import CrystalDataset, CrystalGraph, graph_from_dict, structure_to_dict
 
 
 def _read_structure_file(path: Path) -> dict:
@@ -47,7 +48,7 @@ def load_crystal_dataset(
     if not rows:
         raise ValidationError(f"{path.name} has no rows")
 
-    graphs: List[CrystalGraph] = []
+    graphs: list[CrystalGraph] = []
     for line_no, row in enumerate(rows, start=2):
         try:
             y = float(row[target])
@@ -94,7 +95,7 @@ def load_jsonl_dataset(
 ) -> CrystalDataset:
     """Read a JSONL file of MaterialRecord dicts (one per line), e.g. the active-learning dataset."""
     path = Path(jsonl_path)
-    graphs: List[CrystalGraph] = []
+    graphs: list[CrystalGraph] = []
     with path.open() as fh:
         for line_no, line in enumerate(fh, start=1):
             if not line.strip():
@@ -136,7 +137,7 @@ def graphs_from_records(
     ``target`` names a numeric field on the record (e.g. ``formation_energy_per_atom``).
     Records without a structure or target raise.
     """
-    graphs: List[CrystalGraph] = []
+    graphs: list[CrystalGraph] = []
     for rec in records:
         structure = getattr(rec, "structure", None)
         y = getattr(rec, target, None)
@@ -156,7 +157,7 @@ def train_val_split(
     graphs: Sequence[CrystalGraph],
     val_fraction: float = 0.2,
     seed: int = 0,
-) -> Tuple[List[CrystalGraph], List[CrystalGraph]]:
+) -> tuple[list[CrystalGraph], list[CrystalGraph]]:
     """Seeded shuffle split. Needs at least 5 crystals so both sides are non-trivial."""
     if not 0 < val_fraction < 1:
         raise ValueError("val_fraction must be in (0, 1)")

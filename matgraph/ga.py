@@ -1,20 +1,24 @@
-import random
 import logging
-from typing import List, Dict, Any, Optional
-from pymatgen.core import Structure
-from pymatgen.transformations.standard_transformations import SubstitutionTransformation, PerturbStructureTransformation
-from pymatgen.io.ase import AseAtomsAdaptor
-from ase.optimize import FIRE
-import numpy as np
+import random
+from typing import Any, Optional
 
-from matgraph.core import get_matgl_pes_model, get_matgl_eform_model, fetch_materials_data
+import numpy as np
+from ase.optimize import FIRE
+from pymatgen.core import Structure
+from pymatgen.io.ase import AseAtomsAdaptor
+from pymatgen.transformations.standard_transformations import (
+    PerturbStructureTransformation,
+    SubstitutionTransformation,
+)
+
+from matgraph.core import fetch_materials_data, get_matgl_eform_model, get_matgl_pes_model
 from matgraph.settings import settings
 
 logger = logging.getLogger(__name__)
 
 class CrystalGA:
     def __init__(self, base_formula: str, api_key: str, population_size: int = 10, target_property: str = "formation_energy",
-                 allowed_elements: Optional[List[str]] = None, seed: Optional[int] = None,
+                 allowed_elements: Optional[list[str]] = None, seed: Optional[int] = None,
                  mutate_intensity: Optional[float] = None, init_mutate_intensity: Optional[float] = None,
                  scale_jitter: Optional[float] = None, relax_fmax: Optional[float] = None, relax_steps: Optional[int] = None,
                  elite_frac: Optional[float] = None):
@@ -22,10 +26,11 @@ class CrystalGA:
         self.api_key = api_key
         self.population_size = population_size
         self.target_property = target_property
-        self.population: List[Structure] = []
+        self.population: list[Structure] = []
         self.seed = seed
         if seed is not None:
-            random.seed(seed); np.random.seed(seed % (2**32-1))
+            random.seed(seed)
+            np.random.seed(seed % (2**32 - 1))
         # all tunables from settings, not hardcode
         self.allowed_elements = allowed_elements if allowed_elements is not None else list(settings.ga_allowed_elements)
         self.mutate_intensity = mutate_intensity if mutate_intensity is not None else settings.ga_mutate_intensity
@@ -52,24 +57,24 @@ class CrystalGA:
         mutation_type = random.choice(["perturb", "substitute", "scale"])
         try:
             if mutation_type == "perturb":
-                trans = PerturbStructureTransformation(distance=float(intensity) * 2.0)
-                new_struct = trans.apply_transformation(new_struct)
+                trans_p = PerturbStructureTransformation(distance=float(intensity) * 2.0)
+                new_struct = trans_p.apply_transformation(new_struct)
             elif mutation_type == "substitute":
                 elements_in_struct = [str(el) for el in new_struct.composition.elements]
                 el_to_replace = random.choice(elements_in_struct)
                 candidates = [e for e in self.allowed_elements if e != el_to_replace]
                 if not candidates:
-                    return new_struct
+                    return new_struct  # type: ignore[no-any-return]
                 new_el = random.choice(candidates)
-                trans = SubstitutionTransformation({el_to_replace: new_el})
-                new_struct = trans.apply_transformation(new_struct)
+                trans_s = SubstitutionTransformation({el_to_replace: new_el})
+                new_struct = trans_s.apply_transformation(new_struct)
             elif mutation_type == "scale":
                 scale_factor = 1.0 + random.uniform(-self.scale_jitter, self.scale_jitter) * float(intensity)
                 # scale_lattice expects new volume
                 new_struct.scale_lattice(new_struct.volume * scale_factor)
         except Exception as e:
             logger.debug("mutate failed %s->%s: %s", mutation_type, e, exc_info=True)
-        return new_struct
+        return new_struct  # type: ignore[no-any-return]
 
     def _crossover(self, parent1: Structure, parent2: Structure) -> Structure:
         child = parent1.copy()
@@ -83,7 +88,7 @@ class CrystalGA:
                 child = trans.apply_transformation(child)
             except Exception as e:
                 logger.debug("crossover failed: %s", e)
-        return child
+        return child  # type: ignore[no-any-return]
 
     def _evaluate(self, structure: Structure) -> float:
         from matgl.ext.ase import M3GNetCalculator
@@ -100,7 +105,7 @@ class CrystalGA:
         structure.lattice = relaxed_struct.lattice
         return formation_energy
 
-    def run(self, generations: int = 5) -> List[Dict[str, Any]]:
+    def run(self, generations: int = 5) -> list[dict[str, Any]]:
         self._initialize_population()
         history = []
         for gen in range(generations):
